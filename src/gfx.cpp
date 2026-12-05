@@ -1362,11 +1362,9 @@ void DrawMouseCursor()
 	if (!_cursor.in_window) return;
 
 #ifdef __ANDROID__
-	/* Hide the idle desktop arrow cursor on touchscreen devices. */
-	if (_cursor.sprites.empty() || (_cursor.sprites.size() == 1 && _cursor.sprites[0].image.sprite == SPR_CURSOR_MOUSE)) {
-		UndrawMouseCursor();
-		return;
-	}
+	/* Hide the desktop pixel cursor on touchscreen devices; tile highlights show selection cleanly. */
+	UndrawMouseCursor();
+	return;
 #endif
 
 	/* Don't draw the mouse cursor if it's already drawn */

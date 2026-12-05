@@ -749,6 +749,121 @@ struct BuildRoadToolbarWindow : Window {
 		CloseWindowByClass(WindowClass::BuildBridge);
 	}
 
+#ifdef __ANDROID__
+	bool AndroidUsesTwoPointSizing() const override
+	{
+		switch (this->last_started_action) {
+			case WID_ROT_ROAD_X:
+			case WID_ROT_ROAD_Y:
+			case WID_ROT_AUTOROAD:
+			case WID_ROT_DEMOLISH:
+			case WID_ROT_BUILD_BRIDGE:
+			case WID_ROT_CONVERT_ROAD:
+			case WID_ROT_BUILD_WAYPOINT:
+				return true;
+			default:
+				return false;
+		}
+	}
+
+	bool AndroidCanRotatePreview() const override
+	{
+		return this->last_started_action == WID_ROT_DEPOT ||
+			((this->last_started_action == WID_ROT_BUS_STATION || this->last_started_action == WID_ROT_TRUCK_STATION) && !_remove_button_clicked);
+	}
+
+	void AndroidRotatePreview() override
+	{
+		if (this->last_started_action == WID_ROT_DEPOT) {
+			if (Window *wd = FindWindowById(WindowClass::BuildDepot, TransportType::Road); wd != nullptr) {
+				int next_dir = (to_underlying(_road_depot_orientation) + 1) % 4;
+				wd->OnClick({0, 0}, WID_BROD_DEPOT_NE + next_dir, 1);
+			}
+		} else if (this->last_started_action == WID_ROT_BUS_STATION || this->last_started_action == WID_ROT_TRUCK_STATION) {
+			Window *ws = FindWindowById(WindowClass::BuildBusStation, TransportType::Road);
+			if (ws == nullptr) ws = FindWindowById(WindowClass::BuildTruckStation, TransportType::Road);
+			if (ws != nullptr) {
+				int count = RoadTypeIsRoad(_cur_roadtype) ? 6 : 2;
+				int cur = 0;
+				if (RoadTypeIsRoad(_cur_roadtype)) {
+					for (int i = 0; i < 6; i++) if (ws->IsWidgetLowered(WID_BROS_STATION_NE + i)) { cur = i; break; }
+					int nxt = (cur + 1) % count;
+					ws->OnClick({0, 0}, WID_BROS_STATION_NE + nxt, 1);
+				} else {
+					bool is_y = ws->IsWidgetLowered(WID_BROS_STATION_Y);
+					ws->OnClick({0, 0}, is_y ? WID_BROS_STATION_X : WID_BROS_STATION_Y, 1);
+				}
+			}
+		}
+	}
+
+	std::string AndroidDescribePreview(TileIndex tile_a, TileIndex tile_b, int64_t *out_cost, bool *out_valid) const override
+	{
+		if (out_cost != nullptr) *out_cost = -1;
+		if (out_valid != nullptr) *out_valid = true;
+		if (!IsValidTile(tile_a)) return "";
+		TileIndex t_b = IsValidTile(tile_b) ? tile_b : tile_a;
+
+		switch (this->last_started_action) {
+			case WID_ROT_ROAD_X:
+			case WID_ROT_ROAD_Y:
+			case WID_ROT_AUTOROAD: {
+				if (_remove_button_clicked) return "Remove Road";
+				Axis dir = _place_road_dir;
+				if (!IsValidAxis(dir)) {
+					dir = (Delta(TileX(tile_a), TileX(t_b)) >= Delta(TileY(tile_a), TileY(t_b))) ? Axis::X : Axis::Y;
+				}
+				DisallowedRoadDirections drd = (_one_way_button_clicked && RoadTypeIsRoad(_cur_roadtype)) ? DisallowedRoadDirections{DisallowedRoadDirection::Northbound} : DisallowedRoadDirections{};
+				bool s_half = (dir == Axis::X) ? _place_road_start_half_x : _place_road_start_half_y;
+				CommandCost cc = Command<Commands::BuildRoadLong>::Do(CommandFlagsToDCFlags(GetCommandFlags<Commands::BuildRoadLong>()),
+					t_b, tile_a, _cur_roadtype, dir, drd, s_half, _place_road_end_half, false);
+				if (out_cost != nullptr && cc.Succeeded()) *out_cost = static_cast<int64_t>(cc.GetCost());
+				if (out_valid != nullptr) *out_valid = cc.Succeeded();
+				uint len = DistanceManhattan(tile_a, t_b) + 1;
+				return len > 1 ? fmt::format("Road ({} tiles)", len) : "Road (1 tile)";
+			}
+
+			case WID_ROT_DEPOT: {
+				CommandCost cc = Command<Commands::BuildRoadDepot>::Do(CommandFlagsToDCFlags(GetCommandFlags<Commands::BuildRoadDepot>()),
+					tile_a, _cur_roadtype, _road_depot_orientation);
+				if (out_cost != nullptr && cc.Succeeded()) *out_cost = static_cast<int64_t>(cc.GetCost());
+				if (out_valid != nullptr) *out_valid = cc.Succeeded();
+				return "Road Depot";
+			}
+
+			case WID_ROT_BUS_STATION:
+			case WID_ROT_TRUCK_STATION: {
+				if (_remove_button_clicked) return "Remove Stop";
+				RoadStopType st = (this->last_started_action == WID_ROT_BUS_STATION) ? RoadStopType::Bus : RoadStopType::Truck;
+				TileArea ta(tile_a, t_b);
+				DiagDirection ddir = _roadstop_gui.orientation;
+				bool dt = ddir >= DiagDirection::End;
+				if (dt) ddir = ddir - DiagDirection::End;
+				CommandCost cc = Command<Commands::BuildRoadStop>::Do(CommandFlagsToDCFlags(GetCommandFlags<Commands::BuildRoadStop>()),
+					ta.tile, ta.w, ta.h, st, dt, ddir, _cur_roadtype, _roadstop_gui.sel_class, _roadstop_gui.sel_type, StationID::Invalid(), false);
+				if (out_cost != nullptr && cc.Succeeded()) *out_cost = static_cast<int64_t>(cc.GetCost());
+				if (out_valid != nullptr) *out_valid = cc.Succeeded();
+				return st == RoadStopType::Bus ? "Bus Stop" : "Truck Bay";
+			}
+
+			case WID_ROT_BUILD_TUNNEL: {
+				CommandCost cc = Command<Commands::BuildTunnel>::Do(CommandFlagsToDCFlags(GetCommandFlags<Commands::BuildTunnel>()),
+					tile_a, TransportType::Road, INVALID_RAILTYPE, _cur_roadtype);
+				if (out_cost != nullptr && cc.Succeeded()) *out_cost = static_cast<int64_t>(cc.GetCost());
+				if (out_valid != nullptr) *out_valid = cc.Succeeded();
+				return "Road Tunnel";
+			}
+
+			case WID_ROT_BUILD_BRIDGE:
+				return "Choose Bridge";
+			case WID_ROT_DEMOLISH:
+				return "Demolish";
+			default:
+				return "Build";
+		}
+	}
+#endif
+
 	void OnPlaceDrag(ViewportPlaceMethod select_method, [[maybe_unused]] ViewportDragDropSelectionProcess select_proc, [[maybe_unused]] Point pt) override
 	{
 		/* Here we update the end tile flags
@@ -812,37 +927,17 @@ struct BuildRoadToolbarWindow : Window {
 				case DDSP_PLACE_AUTOROAD: {
 					bool start_half = _place_road_dir == Axis::Y ? _place_road_start_half_y : _place_road_start_half_x;
 					bool remove = _remove_button_clicked;
-					RoadType roadtype = this->roadtype;
-					RoadType cur_roadtype = _cur_roadtype;
-					Axis road_dir = _place_road_dir;
-					bool one_way = _one_way_button_clicked;
-					bool end_half = _place_road_end_half;
 
-					if (start_tile != end_tile) {
-						ShowConstructionConfirmOverlay(
-							remove ? "Confirm Remove Road" : "Confirm Build Road",
-							remove ? "Remove road along selected path?" : "Build road along selected path?",
-							[=]() {
-								if (remove) {
-									Command<Commands::RemoveRoadLong>::Post(GetRoadTypeInfo(roadtype)->strings.err_remove_road, CcPlaySound_CONSTRUCTION_OTHER,
-											end_tile, start_tile, cur_roadtype, road_dir, start_half, end_half);
-								} else {
-									Command<Commands::BuildRoadLong>::Post(GetRoadTypeInfo(roadtype)->strings.err_build_road, CcPlaySound_CONSTRUCTION_OTHER,
-											end_tile, start_tile, cur_roadtype, road_dir, one_way ? DisallowedRoadDirection::Northbound : DisallowedRoadDirections{}, start_half, end_half, false);
-								}
-							},
-							[]() {
-								ResetObjectToPlace();
-							}
-						);
+					if (remove) {
+						Command<Commands::RemoveRoadLong>::Post(GetRoadTypeInfo(this->roadtype)->strings.err_remove_road, CcPlaySound_CONSTRUCTION_OTHER,
+								end_tile, start_tile, _cur_roadtype, _place_road_dir, start_half, _place_road_end_half);
 					} else {
-						if (remove) {
-							Command<Commands::RemoveRoadLong>::Post(GetRoadTypeInfo(this->roadtype)->strings.err_remove_road, CcPlaySound_CONSTRUCTION_OTHER,
-									end_tile, start_tile, _cur_roadtype, _place_road_dir, start_half, _place_road_end_half);
-						} else {
-							Command<Commands::BuildRoadLong>::Post(GetRoadTypeInfo(this->roadtype)->strings.err_build_road, CcPlaySound_CONSTRUCTION_OTHER,
-									end_tile, start_tile, _cur_roadtype, _place_road_dir, _one_way_button_clicked ? DisallowedRoadDirection::Northbound : DisallowedRoadDirections{}, start_half, _place_road_end_half, false);
-						}
+						Command<Commands::BuildRoadLong>::Post(GetRoadTypeInfo(this->roadtype)->strings.err_build_road, CcPlaySound_CONSTRUCTION_OTHER,
+								end_tile, start_tile, _cur_roadtype, _place_road_dir, _one_way_button_clicked ? DisallowedRoadDirection::Northbound : DisallowedRoadDirections{}, start_half, _place_road_end_half, false);
+#ifdef __ANDROID__
+						extern void AndroidRecordRoadBuild(uint32_t start_tile, uint32_t end_tile, int roadtype, int road_dir, bool start_half, bool end_half);
+						AndroidRecordRoadBuild(start_tile.base(), end_tile.base(), static_cast<int>(_cur_roadtype), static_cast<int>(_place_road_dir), start_half, _place_road_end_half);
+#endif
 					}
 					break;
 				}

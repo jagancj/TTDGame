@@ -456,8 +456,22 @@ static Point GetTileFromScreenXY(int x, int y, int zoom_x, int zoom_y)
 
 Point GetTileBelowCursor()
 {
+#ifdef __ANDROID__
+	extern bool AndroidGetLockedPreviewPoint(Point *out_pt, bool *out_suppress);
+	Point locked{};
+	bool suppress = false;
+	if (AndroidGetLockedPreviewPoint(&locked, &suppress)) return locked;
+	if (suppress) return {-1, -1};
+#endif
 	return GetTileFromScreenXY(_cursor.pos.x, _cursor.pos.y, _cursor.pos.x, _cursor.pos.y);
 }
+
+#ifdef __ANDROID__
+Point AndroidScreenToWorldPt(int sx, int sy)
+{
+	return GetTileFromScreenXY(sx, sy, sx, sy);
+}
+#endif
 
 
 Point GetTileZoomCenterWindow(bool in, Window * w)
@@ -2494,6 +2508,13 @@ static void PlaceObject()
 	if (w != nullptr) w->OnPlaceObject(pt, TileVirtXY(pt.x, pt.y));
 }
 
+#ifdef __ANDROID__
+void AndroidInvokePlaceObject()
+{
+	PlaceObject();
+}
+#endif
+
 
 bool HandleViewportClicked(const Viewport &vp, int x, int y)
 {
@@ -3473,6 +3494,25 @@ calc_heightdiff_single_direction:;
 	_thd.selend.y = y;
 }
 
+static void FinishPlaceSizing(Window *w)
+{
+	/* Keep the selected tool, but reset it to the original mode. */
+	HighLightStyle others = _thd.place_mode & ~(HT_DRAG_MASK | HT_DIR_MASK);
+	if ((_thd.next_drawstyle & HT_DRAG_MASK) == HT_RECT) {
+		_thd.place_mode = HT_RECT | others;
+	} else if (_thd.select_method & VPM_SIGNALDIRS) {
+		_thd.place_mode = HT_RECT | others;
+	} else if (_thd.select_method & VPM_RAILDIRS) {
+		_thd.place_mode = (_thd.select_method & ~VPM_RAILDIRS) ? _thd.next_drawstyle : (HT_RAIL | others);
+	} else {
+		_thd.place_mode = HT_POINT | others;
+	}
+	SetTileSelectSize(1, 1);
+
+	HideMeasurementTooltips();
+	w->OnPlaceMouseUp(_thd.select_method, _thd.select_proc, _thd.selend, TileVirtXY(_thd.selstart.x, _thd.selstart.y), TileVirtXY(_thd.selend.x, _thd.selend.y));
+}
+
 /**
  * Handle the mouse while dragging for placement/resizing.
  * @return State of handling the event.
@@ -3501,28 +3541,32 @@ EventState VpHandlePlaceSizingDrag()
 		return EventState::Handled;
 	}
 
-	/* Mouse button released. */
-	_special_mouse_mode = SpecialMouseMode::None;
-	if (_special_mouse_mode == SpecialMouseMode::Dragging) return EventState::Handled;
-
-	/* Keep the selected tool, but reset it to the original mode. */
-	HighLightStyle others = _thd.place_mode & ~(HT_DRAG_MASK | HT_DIR_MASK);
-	if ((_thd.next_drawstyle & HT_DRAG_MASK) == HT_RECT) {
-		_thd.place_mode = HT_RECT | others;
-	} else if (_thd.select_method & VPM_SIGNALDIRS) {
-		_thd.place_mode = HT_RECT | others;
-	} else if (_thd.select_method & VPM_RAILDIRS) {
-		_thd.place_mode = (_thd.select_method & ~VPM_RAILDIRS) ? _thd.next_drawstyle : (HT_RAIL | others);
-	} else {
-		_thd.place_mode = HT_POINT | others;
+#ifdef __ANDROID__
+	extern bool AndroidIsTapPreviewSizing();
+	if (AndroidIsTapPreviewSizing() && _special_mouse_mode == SpecialMouseMode::Sizing) {
+		return EventState::NotHandled;
 	}
-	SetTileSelectSize(1, 1);
+#endif
 
-	HideMeasurementTooltips();
-	w->OnPlaceMouseUp(_thd.select_method, _thd.select_proc, _thd.selend, TileVirtXY(_thd.selstart.x, _thd.selstart.y), TileVirtXY(_thd.selend.x, _thd.selend.y));
+	/* Mouse button released. */
+	bool was_dragging = (_special_mouse_mode == SpecialMouseMode::Dragging);
+	_special_mouse_mode = SpecialMouseMode::None;
+	if (was_dragging) return EventState::Handled;
+
+	FinishPlaceSizing(w);
 
 	return EventState::Handled;
 }
+
+#ifdef __ANDROID__
+void AndroidCommitSizingPreview()
+{
+	Window *w = _thd.GetCallbackWnd();
+	if (w == nullptr || _special_mouse_mode != SpecialMouseMode::Sizing) return;
+	_special_mouse_mode = SpecialMouseMode::None;
+	FinishPlaceSizing(w);
+}
+#endif
 
 /**
  * Change the cursor and mouse click/drag handling to a mode for performing special operations like tile area selection, object placement, etc.
@@ -3580,6 +3624,11 @@ void SetObjectToPlace(CursorID icon, PaletteID pal, HighLightStyle mode, WindowC
 	_thd.place_mode = mode;
 	_thd.window_class = window_class;
 	_thd.window_number = window_num;
+
+#ifdef __ANDROID__
+	extern void AndroidOnSetObjectToPlace(HighLightStyle mode);
+	AndroidOnSetObjectToPlace(mode);
+#endif
 
 	if ((mode & HT_DRAG_MASK) == HT_SPECIAL) { // special tools, like tunnels or docks start with presizing mode
 		VpStartPreSizing();

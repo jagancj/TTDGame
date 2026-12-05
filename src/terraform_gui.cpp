@@ -361,6 +361,22 @@ struct TerraformToolbarWindow : Window {
 		VpSelectTilesWithMethod(pt.x, pt.y, select_method);
 	}
 
+#ifdef __ANDROID__
+	bool AndroidUsesTwoPointSizing() const override
+	{
+		switch (this->last_user_action) {
+			case WID_TT_LOWER_LAND:
+			case WID_TT_RAISE_LAND:
+			case WID_TT_LEVEL_LAND:
+			case WID_TT_DEMOLISH:
+			case WID_TT_BUY_LAND:
+				return true;
+			default:
+				return false;
+		}
+	}
+#endif
+
 	Point OnInitialPosition([[maybe_unused]] int16_t sm_width, [[maybe_unused]] int16_t sm_height, [[maybe_unused]] int window_number) override
 	{
 		Point pt = GetToolbarAlignedWindowPosition(sm_width);
@@ -806,6 +822,25 @@ struct ScenarioEditorLandscapeGenerationWindow : Window {
 	{
 		VpSelectTilesWithMethod(pt.x, pt.y, select_method);
 	}
+
+#ifdef __ANDROID__
+	bool AndroidUsesTwoPointSizing() const override
+	{
+		switch (this->last_user_action) {
+			case WID_ETT_LOWER_LAND:
+			case WID_ETT_RAISE_LAND:
+				return _terraform_size == 1;
+			case WID_ETT_LEVEL_LAND:
+			case WID_ETT_DEMOLISH:
+			case WID_ETT_PLACE_ROCKS:
+			case WID_ETT_PLACE_ROUGH:
+			case WID_ETT_PLACE_DESERT:
+				return true;
+			default:
+				return false;
+		}
+	}
+#endif
 
 	void OnPlaceMouseUp([[maybe_unused]] ViewportPlaceMethod select_method, ViewportDragDropSelectionProcess select_proc, [[maybe_unused]] Point pt, TileIndex start_tile, TileIndex end_tile) override
 	{

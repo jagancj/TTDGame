@@ -706,6 +706,11 @@ static void ShowNewspaper(const NewsItem *ni)
 	SoundFx sound = _news_type_data[ni->type].sound;
 	if (sound != 0 && _settings_client.sound.news_full) SndPlayFx(sound);
 
+#ifdef __ANDROID__
+	extern void AndroidShowNews(std::string headline);
+	AndroidShowNews(ni->headline.GetDecodedString());
+	return;
+#endif
 	new NewsWindow(GetNewsWindowLayout(ni->style), ni);
 }
 

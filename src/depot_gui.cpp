@@ -1182,6 +1182,11 @@ static void DepotSellAllConfirmationCallback(Window *win, bool confirmed)
  */
 void ShowDepotWindow(TileIndex tile, VehicleType type)
 {
+#ifdef __ANDROID__
+	extern void AndroidShowDepot(int tile, int type, bool open_buy);
+	AndroidShowDepot(tile.base(), static_cast<int>(type), false);
+	return;
+#endif
 	if (BringWindowToFrontById(WindowClass::VehicleDepot, tile) != nullptr) return;
 
 	switch (type) {

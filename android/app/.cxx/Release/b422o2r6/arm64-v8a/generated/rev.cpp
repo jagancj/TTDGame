@@ -35,7 +35,7 @@ bool IsReleasedVersion()
  *
  * <modified> shows a "M", if the binary is made from modified source code.
  */
-const std::string _openttd_revision = "20261121-upgrade-mef4aa8d130";
+const std::string _openttd_revision = "20261127-upgradev2-ma743c5668b";
 
 /**
  * The text version of OpenTTD's build date.
@@ -48,7 +48,7 @@ const std::string_view _openttd_build_date = __DATE__ " " __TIME__;
 /**
  * The git revision hash of this version.
  */
-const std::string_view _openttd_revision_hash = "ef4aa8d1308998376cf4b51b569b032fdeefa43b";
+const std::string_view _openttd_revision_hash = "a743c5668b23cba8d0ecbe5d6023e8e8d44ab490";
 
 /**
  * The year of this version.

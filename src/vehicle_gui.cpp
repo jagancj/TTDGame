@@ -1363,6 +1363,11 @@ static WindowDesc _vehicle_refit_desc(
  */
 void ShowVehicleRefitWindow(const Vehicle *v, VehicleOrderID order, Window *parent, bool auto_refit)
 {
+#ifdef __ANDROID__
+	extern void AndroidShowVehicleTab(int vehicle_id, int tab);
+	AndroidShowVehicleTab(v->index.base(), 2);
+	return;
+#endif
 	CloseWindowById(WindowClass::VehicleRefit, v->index);
 	RefitWindow *w = new RefitWindow(_vehicle_refit_desc, v, order, auto_refit);
 	w->parent = parent;
@@ -2324,6 +2329,16 @@ static void ShowVehicleListWindowLocal(CompanyID company, VehicleListType vlt, V
 
 void ShowVehicleListWindow(CompanyID company, VehicleType vehicle_type)
 {
+#ifdef __ANDROID__
+	if (company == _local_company) {
+		extern void AndroidOpenHudSheet(int sheet_id);
+		int sheet = static_cast<int>(vehicle_type) + 1; // 1=Train, 2=Road, 3=Ship, 4=Air
+		if (sheet >= 1 && sheet <= 4) {
+			AndroidOpenHudSheet(sheet);
+			return;
+		}
+	}
+#endif
 	/* If _settings_client.gui.advanced_vehicle_list > 1, display the Advanced list
 	 * if _settings_client.gui.advanced_vehicle_list == 1, display Advanced list only for local company
 	 * if IsCtrlPressed(), do the opposite action (Advanced list x Normal list)
@@ -2849,6 +2864,11 @@ static WindowDesc _nontrain_vehicle_details_desc(
  */
 static void ShowVehicleDetailsWindow(const Vehicle *v)
 {
+#ifdef __ANDROID__
+	extern void AndroidShowVehicleTab(int vehicle_id, int tab);
+	AndroidShowVehicleTab(v->index.base(), 3);
+	return;
+#endif
 	CloseWindowById(WindowClass::VehicleOrders, v->index, false);
 	CloseWindowById(WindowClass::VehicleTimetable, v->index, false);
 	AllocateWindowDescFront<VehicleDetailsWindow>((v->type == VehicleType::Train) ? _train_vehicle_details_desc : _nontrain_vehicle_details_desc, v->index);
@@ -3498,6 +3518,11 @@ static WindowDesc _train_view_desc(
  */
 void ShowVehicleViewWindow(const Vehicle *v)
 {
+#ifdef __ANDROID__
+	extern void AndroidShowVehicleView(int vehicle_id);
+	AndroidShowVehicleView(v->index.base());
+	return;
+#endif
 	AllocateWindowDescFront<VehicleViewWindow>((v->type == VehicleType::Train) ? _train_view_desc : _vehicle_view_desc, v->index);
 }
 

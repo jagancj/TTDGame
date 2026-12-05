@@ -1754,6 +1754,11 @@ static WindowDesc _other_orders_desc(
 
 void ShowOrdersWindow(const Vehicle *v)
 {
+#ifdef __ANDROID__
+	extern void AndroidShowVehicleTab(int vehicle_id, int tab);
+	AndroidShowVehicleTab(v->index.base(), 1);
+	return;
+#endif
 	CloseWindowById(WindowClass::VehicleDetails, v->index, false);
 	CloseWindowById(WindowClass::VehicleTimetable, v->index, false);
 	if (BringWindowToFrontById(WindowClass::VehicleOrders, v->index) != nullptr) return;

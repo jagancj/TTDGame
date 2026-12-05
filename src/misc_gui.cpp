@@ -313,6 +313,11 @@ public:
  */
 void ShowLandInfo(TileIndex tile)
 {
+#ifdef __ANDROID__
+	extern void AndroidShowLandInfo(int tile);
+	AndroidShowLandInfo(tile.base());
+	return;
+#endif
 	CloseWindowById(WindowClass::LandInfo, 0);
 	new LandInfoWindow(tile);
 }
@@ -689,6 +694,9 @@ struct TooltipsWindow : public Window
  */
 void GuiShowTooltips(Window *parent, EncodedString &&text, TooltipCloseCondition close_tooltip)
 {
+#ifdef __ANDROID__
+	return;
+#endif
 	CloseWindowById(WindowClass::ToolTips, 0);
 
 	if (text.empty() || !_cursor.in_window) return;
@@ -1067,6 +1075,12 @@ void ShowQueryString(std::string_view str, StringID caption, uint maxsize, Windo
 {
 	assert(parent != nullptr);
 
+#ifdef __ANDROID__
+	extern void AndroidShowQueryString(std::string initial, std::string caption, uint maxsize, WindowClass parent_class, WindowNumber parent_number);
+	AndroidShowQueryString(std::string(str), GetString(caption), maxsize, parent->window_class, parent->window_number);
+	return;
+#endif
+
 	CloseWindowByClass(WindowClass::QueryString);
 	new QueryStringWindow(str, caption, (flags.Test(QueryStringFlag::LengthIsInChars) ? MAX_CHAR_LENGTH : 1) * maxsize, maxsize, _query_string_desc, parent, afilter, flags);
 }
@@ -1217,6 +1231,17 @@ static WindowDesc _query_desc(
 void ShowQuery(EncodedString &&caption, EncodedString &&message, Window *parent, QueryCallbackProc *callback, bool focus)
 {
 	if (parent == nullptr) parent = GetMainWindow();
+
+#ifdef __ANDROID__
+	extern void AndroidShowQuery(std::string caption, std::string message, WindowClass parent_class, WindowNumber parent_number, void (*callback)(Window *, bool));
+	AndroidShowQuery(
+		caption.GetDecodedString(),
+		message.GetDecodedString(),
+		parent != nullptr ? parent->window_class : WindowClass::MainWindow,
+		parent != nullptr ? parent->window_number : WindowNumber{0},
+		callback);
+	return;
+#endif
 
 	for (Window *w : Window::Iterate()) {
 		if (w->window_class != WindowClass::ConfirmPopupQuery) continue;

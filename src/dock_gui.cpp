@@ -250,6 +250,84 @@ struct BuildDocksToolbarWindow : Window {
 		VpSelectTilesWithMethod(pt.x, pt.y, select_method);
 	}
 
+#ifdef __ANDROID__
+	bool AndroidUsesTwoPointSizing() const override
+	{
+		switch (this->last_clicked_widget) {
+			case WID_DT_CANAL:
+			case WID_DT_DEMOLISH:
+			case WID_DT_RIVER:
+				return true;
+			default:
+				return false;
+		}
+	}
+
+	bool AndroidCanRotatePreview() const override
+	{
+		return this->last_clicked_widget == WID_DT_DEPOT;
+	}
+
+	void AndroidRotatePreview() override
+	{
+		if (this->last_clicked_widget == WID_DT_DEPOT) {
+			if (Window *wd = FindWindowById(WindowClass::BuildDepot, TransportType::Water); wd != nullptr) {
+				wd->OnClick({0, 0}, (_ship_depot_direction == Axis::X) ? WID_BDD_Y : WID_BDD_X, 1);
+			}
+		}
+	}
+
+	std::string AndroidDescribePreview(TileIndex tile_a, TileIndex tile_b, int64_t *out_cost, bool *out_valid) const override
+	{
+		if (out_cost != nullptr) *out_cost = -1;
+		if (out_valid != nullptr) *out_valid = true;
+		if (!IsValidTile(tile_a)) return "";
+		TileIndex t_b = IsValidTile(tile_b) ? tile_b : tile_a;
+
+		switch (this->last_clicked_widget) {
+			case WID_DT_CANAL: {
+				CommandCost cc = Command<Commands::BuildCanal>::Do(CommandFlagsToDCFlags(GetCommandFlags<Commands::BuildCanal>()),
+					t_b, tile_a, WaterClass::Canal, false);
+				if (out_cost != nullptr && cc.Succeeded()) *out_cost = static_cast<int64_t>(cc.GetCost());
+				if (out_valid != nullptr) *out_valid = cc.Succeeded();
+				return "Canal";
+			}
+			case WID_DT_LOCK: {
+				CommandCost cc = Command<Commands::BuildLock>::Do(CommandFlagsToDCFlags(GetCommandFlags<Commands::BuildLock>()), tile_a);
+				if (out_cost != nullptr && cc.Succeeded()) *out_cost = static_cast<int64_t>(cc.GetCost());
+				if (out_valid != nullptr) *out_valid = cc.Succeeded();
+				return "Canal Lock";
+			}
+			case WID_DT_DEPOT: {
+				CommandCost cc = Command<Commands::BuildShipDepot>::Do(CommandFlagsToDCFlags(GetCommandFlags<Commands::BuildShipDepot>()),
+					tile_a, _ship_depot_direction);
+				if (out_cost != nullptr && cc.Succeeded()) *out_cost = static_cast<int64_t>(cc.GetCost());
+				if (out_valid != nullptr) *out_valid = cc.Succeeded();
+				return "Ship Depot";
+			}
+			case WID_DT_STATION: {
+				CommandCost cc = Command<Commands::BuildDock>::Do(CommandFlagsToDCFlags(GetCommandFlags<Commands::BuildDock>()),
+					tile_a, StationID::Invalid(), false);
+				if (out_cost != nullptr && cc.Succeeded()) *out_cost = static_cast<int64_t>(cc.GetCost());
+				if (out_valid != nullptr) *out_valid = cc.Succeeded();
+				return "Dock";
+			}
+			case WID_DT_BUOY: {
+				CommandCost cc = Command<Commands::BuildBuoy>::Do(CommandFlagsToDCFlags(GetCommandFlags<Commands::BuildBuoy>()), tile_a);
+				if (out_cost != nullptr && cc.Succeeded()) *out_cost = static_cast<int64_t>(cc.GetCost());
+				if (out_valid != nullptr) *out_valid = cc.Succeeded();
+				return "Buoy";
+			}
+			case WID_DT_BUILD_AQUEDUCT:
+				return "Aqueduct";
+			case WID_DT_DEMOLISH:
+				return "Demolish";
+			default:
+				return "Build";
+		}
+	}
+#endif
+
 	Point OnInitialPosition(int16_t sm_width, [[maybe_unused]] int16_t sm_height, [[maybe_unused]] int window_number) override
 	{
 		return AlignInitialConstructionToolbar(sm_width);
@@ -267,6 +345,10 @@ struct BuildDocksToolbarWindow : Window {
 						Command<Commands::BuildCanal>::Post(STR_ERROR_CAN_T_BUILD_CANALS, CcPlaySound_CONSTRUCTION_WATER, end_tile, start_tile, IsCtrlPressed() ? WaterClass::Sea : WaterClass::Canal, false);
 					} else {
 						Command<Commands::BuildCanal>::Post(STR_ERROR_CAN_T_BUILD_CANALS, CcPlaySound_CONSTRUCTION_WATER, end_tile, start_tile, WaterClass::Canal, IsCtrlPressed());
+#ifdef __ANDROID__
+						extern void AndroidRecordCanalBuild(uint32_t start_tile, uint32_t end_tile);
+						AndroidRecordCanalBuild(start_tile.base(), end_tile.base());
+#endif
 					}
 					break;
 				case DDSP_CREATE_RIVER:

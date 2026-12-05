@@ -2153,6 +2153,11 @@ static WindowDesc _smallmap_desc(
  */
 void ShowSmallMap()
 {
+#ifdef __ANDROID__
+	extern void AndroidShowSmallMap();
+	AndroidShowSmallMap();
+	return;
+#endif
 	AllocateWindowDescFront<SmallMapWindow>(_smallmap_desc, 0);
 }
 

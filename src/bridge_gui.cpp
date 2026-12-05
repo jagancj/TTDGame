@@ -370,6 +370,11 @@ static WindowDesc _build_bridge_desc(
  */
 void ShowBuildBridgeWindow(TileIndex start, TileIndex end, TransportType transport_type, RailType railtype, RoadType roadtype)
 {
+#ifdef __ANDROID__
+	extern void AndroidShowBridgePicker(int start_tile, int end_tile, int transport_type, int railtype, int roadtype);
+	AndroidShowBridgePicker(start.base(), end.base(), static_cast<int>(transport_type), static_cast<int>(railtype), static_cast<int>(roadtype));
+	return;
+#endif
 	CloseWindowByClass(WindowClass::BuildBridge);
 
 	/* The bridge length without ramps. */

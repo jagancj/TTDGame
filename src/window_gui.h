@@ -877,6 +877,35 @@ public:
 	 */
 	virtual void OnPlacePresize([[maybe_unused]] Point pt, [[maybe_unused]] TileIndex tile) {}
 
+#ifdef __ANDROID__
+	/**
+	 * Whether this toolbar's active placement tool uses 2-point sizing (Start -> End)
+	 * rather than single-tile placement.
+	 */
+	virtual bool AndroidUsesTwoPointSizing() const { return false; }
+
+	/**
+	 * Whether the currently armed placement tool supports cycling orientation/layout
+	 * while previewing on touch.
+	 */
+	virtual bool AndroidCanRotatePreview() const { return false; }
+
+	/**
+	 * Rotate/cycle orientation of the active placement tool ghost.
+	 */
+	virtual void AndroidRotatePreview() {}
+
+	/**
+	 * Evaluate cost/validity & concise label for the active touch preview.
+	 */
+	virtual std::string AndroidDescribePreview([[maybe_unused]] TileIndex tile_a, [[maybe_unused]] TileIndex tile_b, int64_t *out_cost, bool *out_valid) const
+	{
+		if (out_cost != nullptr) *out_cost = -1;
+		if (out_valid != nullptr) *out_valid = true;
+		return "";
+	}
+#endif
+
 	/*** End of the event handling ***/
 
 	/**

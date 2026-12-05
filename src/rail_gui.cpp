@@ -109,6 +109,10 @@ static void GenericPlaceRail(TileIndex tile, Track track)
 	} else {
 		Command<Commands::BuildRail>::Post(STR_ERROR_CAN_T_BUILD_RAILROAD_TRACK, CcPlaySound_CONSTRUCTION_RAIL,
 				tile, _cur_railtype, track, _settings_client.gui.auto_remove_signals);
+#ifdef __ANDROID__
+		extern void AndroidRecordSingleRail(uint32_t tile, int track);
+		AndroidRecordSingleRail(tile.base(), static_cast<int>(track));
+#endif
 	}
 }
 
@@ -393,8 +397,14 @@ static void DoRailroadTrack(Track track)
 		Command<Commands::RemoveRailLong>::Post(STR_ERROR_CAN_T_REMOVE_RAILROAD_TRACK, CcPlaySound_CONSTRUCTION_RAIL,
 				TileVirtXY(_thd.selend.x, _thd.selend.y), TileVirtXY(_thd.selstart.x, _thd.selstart.y), track);
 	} else {
+		TileIndex start_t = TileVirtXY(_thd.selstart.x, _thd.selstart.y);
+		TileIndex end_t = TileVirtXY(_thd.selend.x, _thd.selend.y);
 		Command<Commands::BuildRailLong>::Post(STR_ERROR_CAN_T_BUILD_RAILROAD_TRACK, CcPlaySound_CONSTRUCTION_RAIL,
-				TileVirtXY(_thd.selend.x, _thd.selend.y), TileVirtXY(_thd.selstart.x, _thd.selstart.y),  _cur_railtype, track, _settings_client.gui.auto_remove_signals, false);
+				end_t, start_t, _cur_railtype, track, _settings_client.gui.auto_remove_signals, false);
+#ifdef __ANDROID__
+		extern void AndroidRecordRailBuild(uint32_t start_tile, uint32_t end_tile, int track);
+		AndroidRecordRailBuild(start_t.base(), end_t.base(), static_cast<int>(track));
+#endif
 	}
 }
 
@@ -407,18 +417,7 @@ static void HandleAutodirPlacement()
 		return;
 	}
 
-	bool remove = _remove_button_clicked;
-
-	ShowConstructionConfirmOverlay(
-		remove ? "Confirm Remove Rail" : "Confirm Build Rail",
-		remove ? "Remove railroad track along selected path?" : "Build railroad track along selected path?",
-		[=]() {
-			DoRailroadTrack(trackstat);
-		},
-		[]() {
-			ResetObjectToPlace();
-		}
-	);
+	DoRailroadTrack(trackstat);
 }
 
 /**
@@ -761,6 +760,127 @@ struct BuildRailToolbarWindow : Window {
 
 		VpSelectTilesWithMethod(pt.x, pt.y, select_method);
 	}
+
+#ifdef __ANDROID__
+	bool AndroidUsesTwoPointSizing() const override
+	{
+		switch (this->last_user_action) {
+			case WID_RAT_BUILD_NS:
+			case WID_RAT_BUILD_X:
+			case WID_RAT_BUILD_EW:
+			case WID_RAT_BUILD_Y:
+			case WID_RAT_AUTORAIL:
+			case WID_RAT_BUILD_SIGNALS:
+			case WID_RAT_BUILD_BRIDGE:
+			case WID_RAT_DEMOLISH:
+			case WID_RAT_CONVERT_RAIL:
+			case WID_RAT_BUILD_WAYPOINT:
+				return true;
+			case WID_RAT_BUILD_STATION:
+				return _settings_client.gui.station_dragdrop || _remove_button_clicked;
+			default:
+				return false;
+		}
+	}
+
+	bool AndroidCanRotatePreview() const override
+	{
+		if (this->last_user_action == WID_RAT_BUILD_DEPOT) return true;
+		if (this->last_user_action == WID_RAT_BUILD_STATION && !_settings_client.gui.station_dragdrop && !_remove_button_clicked) return true;
+		return false;
+	}
+
+	void AndroidRotatePreview() override
+	{
+		if (this->last_user_action == WID_RAT_BUILD_STATION) {
+			if (Window *ws = FindWindowById(WindowClass::BuildStation, TransportType::Rail); ws != nullptr) {
+				WidgetID next_w = (_station_gui.axis == Axis::X) ? WID_BRAS_PLATFORM_DIR_Y : WID_BRAS_PLATFORM_DIR_X;
+				ws->OnClick({0, 0}, next_w, 1);
+			}
+		} else if (this->last_user_action == WID_RAT_BUILD_DEPOT) {
+			if (Window *wd = FindWindowById(WindowClass::BuildDepot, TransportType::Rail); wd != nullptr) {
+				int next_dir = (to_underlying(_build_depot_direction) + 1) % 4;
+				wd->OnClick({0, 0}, WID_BRAD_DEPOT_NE + next_dir, 1);
+			}
+		}
+	}
+
+	std::string AndroidDescribePreview(TileIndex tile_a, TileIndex tile_b, int64_t *out_cost, bool *out_valid) const override
+	{
+		if (out_cost != nullptr) *out_cost = -1;
+		if (out_valid != nullptr) *out_valid = true;
+		if (!IsValidTile(tile_a)) return "";
+		TileIndex t_b = IsValidTile(tile_b) ? tile_b : tile_a;
+
+		switch (this->last_user_action) {
+			case WID_RAT_BUILD_NS:
+			case WID_RAT_BUILD_X:
+			case WID_RAT_BUILD_EW:
+			case WID_RAT_BUILD_Y:
+			case WID_RAT_AUTORAIL: {
+				Track track = static_cast<Track>(_thd.drawstyle & HT_DIR_MASK);
+				if (!IsValidTrack(track)) track = Track::X;
+				uint len = (t_b == tile_a) ? 1 : (std::max(Delta(TileX(tile_a), TileX(t_b)), Delta(TileY(tile_a), TileY(t_b))) + 1);
+				if (_remove_button_clicked) {
+					return fmt::format("Remove Rail ({})", len);
+				}
+				CommandCost cc;
+				if ((_thd.drawstyle & HT_RAIL) || t_b == tile_a) {
+					cc = Command<Commands::BuildRail>::Do(CommandFlagsToDCFlags(GetCommandFlags<Commands::BuildRail>()),
+						t_b, _cur_railtype, track, _settings_client.gui.auto_remove_signals);
+				} else {
+					cc = Command<Commands::BuildRailLong>::Do(CommandFlagsToDCFlags(GetCommandFlags<Commands::BuildRailLong>()),
+						t_b, tile_a, _cur_railtype, track, _settings_client.gui.auto_remove_signals, false);
+				}
+				if (out_cost != nullptr && cc.Succeeded()) *out_cost = static_cast<int64_t>(cc.GetCost());
+				if (out_valid != nullptr) *out_valid = cc.Succeeded();
+				return len > 1 ? fmt::format("Track ({} tiles)", len) : "Track (1 tile)";
+			}
+
+			case WID_RAT_BUILD_STATION: {
+				if (_remove_button_clicked) return "Remove Station";
+				if (_settings_client.gui.station_dragdrop) {
+					TileArea ta(tile_a, t_b);
+					return fmt::format("Station {}x{}", ta.w, ta.h);
+				}
+				uint8_t numtracks = _settings_client.gui.station_numtracks;
+				uint8_t platlength = _settings_client.gui.station_platlength;
+				CommandCost cc = Command<Commands::BuildRailStation>::Do(CommandFlagsToDCFlags(GetCommandFlags<Commands::BuildRailStation>()),
+					tile_a, _cur_railtype, _station_gui.axis, numtracks, platlength, _station_gui.sel_class, _station_gui.sel_type, StationID::Invalid(), false);
+				if (out_cost != nullptr && cc.Succeeded()) *out_cost = static_cast<int64_t>(cc.GetCost());
+				if (out_valid != nullptr) *out_valid = cc.Succeeded();
+				return fmt::format("Station {}x{}", numtracks, platlength);
+			}
+
+			case WID_RAT_BUILD_DEPOT: {
+				CommandCost cc = Command<Commands::BuildRailDepot>::Do(CommandFlagsToDCFlags(GetCommandFlags<Commands::BuildRailDepot>()),
+					tile_a, _cur_railtype, _build_depot_direction);
+				if (out_cost != nullptr && cc.Succeeded()) *out_cost = static_cast<int64_t>(cc.GetCost());
+				if (out_valid != nullptr) *out_valid = cc.Succeeded();
+				return "Rail Depot";
+			}
+
+			case WID_RAT_BUILD_TUNNEL: {
+				CommandCost cc = Command<Commands::BuildTunnel>::Do(CommandFlagsToDCFlags(GetCommandFlags<Commands::BuildTunnel>()),
+					tile_a, TransportType::Rail, _cur_railtype, INVALID_ROADTYPE);
+				if (out_cost != nullptr && cc.Succeeded()) *out_cost = static_cast<int64_t>(cc.GetCost());
+				if (out_valid != nullptr) *out_valid = cc.Succeeded();
+				return "Rail Tunnel";
+			}
+
+			case WID_RAT_BUILD_SIGNALS:
+				return _remove_button_clicked ? "Remove Signals" : "Place Signals";
+			case WID_RAT_BUILD_BRIDGE:
+				return "Choose Bridge";
+			case WID_RAT_BUILD_WAYPOINT:
+				return "Waypoint";
+			case WID_RAT_DEMOLISH:
+				return "Demolish";
+			default:
+				return "Build";
+		}
+	}
+#endif
 
 	Point OnInitialPosition(int16_t sm_width, [[maybe_unused]] int16_t sm_height, [[maybe_unused]] int window_number) override
 	{
@@ -1167,6 +1287,27 @@ public:
 		this->ConstructWindow();
 	}
 
+	void SyncStationSelectSize()
+	{
+		if (_settings_client.gui.station_dragdrop) {
+			SetTileSelectSize(1, 1);
+		} else {
+			int x = _settings_client.gui.station_numtracks;
+			int y = _settings_client.gui.station_platlength;
+			if (_station_gui.axis == Axis::X) std::swap(x, y);
+			if (!_remove_button_clicked) {
+				SetTileSelectSize(x, y);
+			}
+		}
+
+		int rad = (_settings_game.station.modified_catchment) ? CA_TRAIN : CA_UNMODIFIED;
+		if (_settings_client.gui.station_show_coverage) {
+			SetTileSelectBigSize(-rad, -rad, 2 * rad, 2 * rad);
+		} else {
+			SetTileSelectBigSize(0, 0, 0, 0);
+		}
+	}
+
 	void OnInit() override
 	{
 		this->LowerWidget(WID_BRAS_PLATFORM_DIR_X + to_underlying(_station_gui.axis));
@@ -1180,6 +1321,7 @@ public:
 		this->SetWidgetLoweredState(WID_BRAS_HIGHLIGHT_ON, _settings_client.gui.station_show_coverage);
 
 		this->PickerWindow::OnInit();
+		this->SyncStationSelectSize();
 	}
 
 	void Close([[maybe_unused]] int data = 0) override
@@ -1202,20 +1344,8 @@ public:
 	{
 		const StationSpec *statspec = StationClass::Get(_station_gui.sel_class)->GetSpec(_station_gui.sel_type);
 
-		if (_settings_client.gui.station_dragdrop) {
-			SetTileSelectSize(1, 1);
-		} else {
-			int x = _settings_client.gui.station_numtracks;
-			int y = _settings_client.gui.station_platlength;
-			if (_station_gui.axis == Axis::X) std::swap(x, y);
-			if (!_remove_button_clicked) {
-				SetTileSelectSize(x, y);
-			}
-		}
-
+		this->SyncStationSelectSize();
 		int rad = (_settings_game.station.modified_catchment) ? CA_TRAIN : CA_UNMODIFIED;
-
-		if (_settings_client.gui.station_show_coverage) SetTileSelectBigSize(-rad, -rad, 2 * rad, 2 * rad);
 
 		for (uint bits = 0; bits < 7; bits++) {
 			bool disable = bits >= _settings_game.station.station_spread;
@@ -1433,6 +1563,7 @@ public:
 				this->PickerWindow::OnClick(pt, widget, click_count);
 				break;
 		}
+		this->SyncStationSelectSize();
 	}
 
 	void OnRealtimeTick([[maybe_unused]] uint delta_ms) override

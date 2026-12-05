@@ -1,13 +1,18 @@
 package org.openttd.openttd
 
+import android.graphics.Bitmap
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -15,18 +20,32 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.*
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
 import java.text.NumberFormat
 import java.util.Locale
 
@@ -43,7 +62,59 @@ data class HudState(
     val surveyAskPending: Boolean = false,
     val confirmPending: Boolean = false,
     val confirmCaption: String = "",
-    val confirmMessage: String = ""
+    val confirmMessage: String = "",
+    val contentCount: Int = 0,
+    val selectedContentCount: Int = 0,
+    val contentDownloading: Boolean = false,
+    val errorPending: Boolean = false,
+    val errorCritical: Boolean = false,
+    val errorHasLocation: Boolean = false,
+    val errorSummary: String = "",
+    val errorDetailed: String = "",
+    val errorExtra: String = "",
+    val queryPending: Boolean = false,
+    val queryCaption: String = "",
+    val queryMessage: String = "",
+    val textInputPending: Boolean = false,
+    val textInputCaption: String = "",
+    val textInputInitial: String = "",
+    val textInputMaxLen: Int = 64,
+    val saveLoadMode: Int = 0,
+    val newgrfCount: Int = 0,
+    val railStationOpen: Boolean = false,
+    val railSignalOpen: Boolean = false,
+    val stationViewId: Int = -1,
+    val townViewId: Int = -1,
+    val industryViewId: Int = -1,
+    val depotTile: Int = -1,
+    val depotType: Int = 0,
+    val vehicleViewId: Int = -1,
+    val bridgeActive: Boolean = false,
+    val roadStationOpen: Boolean = false,
+    val depotDirMode: Int = 0,
+    val depotDirSelected: Int = 0,
+    val landInfoTile: Int = -1,
+    val modalProgressActive: Boolean = false,
+    val airportOpen: Boolean = false,
+    val undoCount: Int = 0,
+    val compassPickMode: Int = 0,
+    val compassActive: Boolean = false,
+    val compassDir: Int = 0,
+    val compassSwapped: Boolean = false,
+    val newsPending: Boolean = false,
+    val newsHeadline: String = "",
+    val previewMode: Int = 0, // 0=none, 1=stamp, 2=lineA, 3=lineB
+    val previewCanRotate: Boolean = false,
+    val previewValid: Boolean = true,
+    val paintDragMode: Boolean = false,
+    val previewTwoPoint: Boolean = false,
+    val previewCost: Long = -1L,
+    val previewLabel: String = "",
+    val smallMapOpen: Boolean = false,
+    val hudSheetRequest: Int = 0,
+    val vehicleTabRequest: Int = 0,
+    val orderPickVehicleId: Int = -1,
+    val stationConfigPacked: Int = 0
 )
 
 object HudAction {
@@ -79,9 +150,9 @@ object HudAction {
     const val CLOSE_TOP_WINDOW = 43
 }
 
-private val GlassBg = Color(0xCC0F172A)
-private val GlassBgElevated = Color(0xE61E293B)
-private val GlassBorder = Color(0x33FFFFFF)
+private val GlassBg = Color(0xEB111827)
+private val GlassBgElevated = Color(0xF51A2234)
+private val GlassBorder = Color(0x3DFFFFFF)
 private val AccentEmerald = Color(0xFF10B981)
 private val AccentSky = Color(0xFF38BDF8)
 private val AccentAmber = Color(0xFFF59E0B)
@@ -120,33 +191,185 @@ fun OpenTTDHudOverlay(
     onSelectBuildTool: (category: Int, widgetId: Int) -> Unit,
     onResolveConfirm: (Boolean) -> Unit,
     onGetSettings: () -> IntArray?,
-    onApplySettings: (Int, Int, Int, Boolean, Boolean, Int, Boolean) -> Unit
+    onApplySettings: (Int, Int, Int, Boolean, Boolean, Int, Boolean) -> Unit,
+    isHdInstalled: () -> Boolean,
+    onDownloadHd: suspend ((Float) -> Unit) -> Boolean,
+    onRestartApp: () -> Unit,
+    onRequestOnlineContent: () -> Unit,
+    onSearchOnlineContent: (String) -> List<String>,
+    onToggleContentItem: (Int) -> Unit,
+    onDownloadSelectedContent: () -> Unit,
+    onInstallPreset: (List<String>) -> Unit,
+    onDismissError: (Boolean) -> Unit,
+    onResolveQuery: (Boolean) -> Unit,
+    onResolveTextInput: (Boolean, String) -> Unit,
+    onCloseSaveLoad: () -> Unit,
+    onGetSaveGames: () -> List<String>,
+    onLoadSaveGame: (Int) -> Unit,
+    onSaveGame: (String) -> Unit,
+    onDeleteSaveGame: (Int) -> Unit,
+    onGetFinances: () -> List<String>,
+    onLoanAction: (Boolean) -> Unit,
+    onGetTowns: () -> List<String>,
+    onGetIndustries: () -> List<String>,
+    onGetFleet: (Int) -> List<String>,
+    onJumpToTile: (Int) -> Unit,
+    onOpenClassicEntity: (Int, Int) -> Unit,
+    onGetNewGRFs: () -> List<String>,
+    onToggleNewGRF: (Int) -> Unit,
+    onGetRailStationState: () -> IntArray?,
+    onClickRailStationWidget: (Int) -> Unit,
+    onGetSignalState: () -> IntArray?,
+    onClickSignalWidget: (Int) -> Unit,
+    onCloseStationView: () -> Unit,
+    onGetStationInfo: (Int) -> List<String>,
+    onRenameStation: (Int, String) -> Unit,
+    onCloseTownView: () -> Unit,
+    onGetTownInfo: (Int) -> List<String>,
+    onTownAction: (Int, Int) -> Unit,
+    onCloseIndustryView: () -> Unit,
+    onGetIndustryInfo: (Int) -> List<String>,
+    onCloseDepot: () -> Unit,
+    onGetDepotVehicles: (Int, Int) -> List<String>,
+    onGetBuildableEngines: (Int) -> List<String>,
+    onBuyVehicle: (Int, Int) -> Unit,
+    onSellVehicle: (Int) -> Unit,
+    onCloseVehicleView: () -> Unit,
+    onGetVehicleDetails: (Int) -> List<String>,
+    onVehicleAction: (Int, Int) -> Unit,
+    onGetPlayerStations: () -> List<String>,
+    onAddVehicleOrder: (Int, Int) -> Unit,
+    onDeleteVehicleOrder: (Int, Int) -> Unit,
+    onCloseBridgePicker: () -> Unit,
+    onGetAvailableBridges: () -> List<String>,
+    onBuildBridge: (Int) -> Unit,
+    onGetRoadStationState: () -> IntArray?,
+    onClickRoadStationWidget: (Int) -> Unit,
+    onClickDepotDir: (Int, Int) -> Unit,
+    onCloseLandInfo: () -> Unit,
+    onGetLandInfo: (Int) -> List<String>,
+    onGetAirports: () -> List<String>,
+    onSelectAirport: (Int, Int, Int, Int) -> Unit,
+    onDismissNews: () -> Unit,
+    onUndoLastAction: () -> Unit,
+    onStartCompassPick: (Int) -> Unit,
+    onSetCompassTile: (Int, Int) -> Unit,
+    onSwapCompass: () -> Unit,
+    onClearCompass: () -> Unit,
+    onGetCompassInfo: () -> List<String>,
+    onConfirmPreview: () -> Unit,
+    onRotatePreview: () -> Unit,
+    onClearPreview: () -> Unit,
+    onSetPaintDragMode: (Boolean) -> Unit,
+    onCloseSmallMap: () -> Unit,
+    onClearHudSheetRequest: () -> Unit,
+    onGetMinimapPixels: (Int, Int, Int) -> IntArray?,
+    onJumpToMapFrac: (Float, Float) -> Unit,
+    onStartOrderMapPick: (Int) -> Unit,
+    onModifyVehicleOrder: (Int, Int, Int, Int) -> Unit,
+    onGetVehicleRefitOptions: (Int) -> List<String>,
+    onRefitVehicle: (Int, Int, Int) -> Unit
 ) {
     var showWorldGenSheet by remember { mutableStateOf(false) }
     var showSettingsSheet by remember { mutableStateOf(false) }
+    var showOnlineContentSheet by remember { mutableStateOf(false) }
+    var showNewGRFSheet by remember { mutableStateOf(false) }
+    var showFinancesSheet by remember { mutableStateOf(false) }
+    var showCompassSheet by remember { mutableStateOf(false) }
+    var showManageMenu by remember { mutableStateOf(false) }
+    var buildDrawerOpen by remember { mutableStateOf(false) }
+    var activeDirectoryMode by remember { mutableStateOf<Int?>(null) } // 0=Towns, 1=Industries
+    var activeFleetTab by remember { mutableStateOf<Int?>(null) } // 0..3=Veh, 4=Stations
     var activeBuildBar by remember { mutableStateOf<BuildBarType?>(null) }
+    val haptic = LocalHapticFeedback.current
+    var hdInstalled by remember { mutableStateOf(isHdInstalled()) }
+    var hdDownloading by remember { mutableStateOf(false) }
+    var hdProgress by remember { mutableFloatStateOf(0f) }
+    var hdNeedsRestart by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+
+    val handleHudAction: (Int) -> Unit = { actionId ->
+        showManageMenu = false
+        when (actionId) {
+            HudAction.OPEN_FINANCES -> showFinancesSheet = true
+            HudAction.OPEN_TOWNS -> activeDirectoryMode = 0
+            HudAction.OPEN_INDUSTRIES -> activeDirectoryMode = 1
+            HudAction.OPEN_TRAINS -> activeFleetTab = 0
+            HudAction.OPEN_ROAD_VEHS -> activeFleetTab = 1
+            HudAction.OPEN_SHIPS -> activeFleetTab = 2
+            HudAction.OPEN_AIRCRAFT -> activeFleetTab = 3
+            HudAction.OPEN_STATIONS -> activeFleetTab = 4
+            else -> onAction(actionId)
+        }
+    }
+
+    LaunchedEffect(state.hudSheetRequest) {
+        when (state.hudSheetRequest) {
+            1, 2, 3, 4 -> activeFleetTab = state.hudSheetRequest - 1
+            5 -> activeFleetTab = 4
+            6 -> showFinancesSheet = true
+            7 -> activeDirectoryMode = 0
+            8 -> activeDirectoryMode = 1
+        }
+        if (state.hudSheetRequest != 0) onClearHudSheetRequest()
+    }
 
     LaunchedEffect(state.gameMode) {
-        if (state.gameMode != 0) showWorldGenSheet = false
-        if (state.gameMode == 0) activeBuildBar = null
+        if (state.gameMode != 0) {
+            showWorldGenSheet = false
+            showNewGRFSheet = false
+        }
+        if (state.gameMode == 0) {
+            activeBuildBar = null
+            buildDrawerOpen = false
+            showFinancesSheet = false
+            showManageMenu = false
+            activeDirectoryMode = null
+            activeFleetTab = null
+        }
     }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .windowInsetsPadding(WindowInsets.safeDrawing)
-            .padding(horizontal = 12.dp, vertical = 8.dp)
+            .padding(horizontal = 8.dp, vertical = 6.dp)
     ) {
         if (state.gameMode == 0) {
             AnimatedVisibility(
-                visible = !state.hasDialogOpen && !showWorldGenSheet && !showSettingsSheet,
+                visible = !state.hasDialogOpen && !showWorldGenSheet && !showSettingsSheet && !showOnlineContentSheet && !showNewGRFSheet && state.saveLoadMode == 0,
                 enter = fadeIn(),
                 exit = fadeOut(),
-                modifier = Modifier.align(Alignment.CenterStart)
+                modifier = Modifier.fillMaxSize()
             ) {
                 ModernMainMenu(
                     onNewGame = { showWorldGenSheet = true },
                     onOpenSettings = { showSettingsSheet = true },
+                    onOpenOnlineContent = {
+                        onRequestOnlineContent()
+                        showOnlineContentSheet = true
+                    },
+                    onOpenNewGRFs = { showNewGRFSheet = true },
+                    newgrfCount = state.newgrfCount,
+                    hdInstalled = hdInstalled,
+                    hdDownloading = hdDownloading,
+                    hdProgress = hdProgress,
+                    hdNeedsRestart = hdNeedsRestart,
+                    onUpgradeHd = {
+                        if (!hdDownloading) {
+                            hdDownloading = true
+                            hdProgress = 0f
+                            scope.launch {
+                                val ok = onDownloadHd { p -> hdProgress = p }
+                                hdDownloading = false
+                                if (ok) {
+                                    hdInstalled = true
+                                    hdNeedsRestart = true
+                                }
+                            }
+                        }
+                    },
+                    onRestartApp = onRestartApp,
                     onAction = onAction
                 )
             }
@@ -171,30 +394,184 @@ fun OpenTTDHudOverlay(
             }
 
             AnimatedVisibility(
-                visible = state.surveyAskPending && !showWorldGenSheet && !state.hasDialogOpen,
+                visible = showOnlineContentSheet && !state.hasDialogOpen,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier.align(Alignment.Center)
+            ) {
+                ModernOnlineContentSheet(
+                    state = state,
+                    onSearch = onSearchOnlineContent,
+                    onToggleItem = onToggleContentItem,
+                    onDownloadSelected = onDownloadSelectedContent,
+                    onInstallPreset = onInstallPreset,
+                    onClassicBrowse = {
+                        showOnlineContentSheet = false
+                        onAction(HudAction.ONLINE_CONTENT)
+                    },
+                    onDismiss = { showOnlineContentSheet = false }
+                )
+            }
+            AnimatedVisibility(
+                visible = showNewGRFSheet && !state.hasDialogOpen,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier.align(Alignment.Center)
+            ) {
+                ModernNewGRFSheet(
+                    onGetNewGRFs = onGetNewGRFs,
+                    onToggleNewGRF = onToggleNewGRF,
+                    onDismiss = { showNewGRFSheet = false }
+                )
+            }
+        } else {
+            // Top-Left Corner Micro-Pill (Cash, Date, Speed)
+            LandscapeTopLeftPill(
+                state = state,
+                onAction = handleHudAction,
+                modifier = Modifier.align(Alignment.TopStart)
+            )
+
+            // Top-Right Corner Micro-Cluster (Active Compass + Map / Manage / Menu)
+            AnimatedVisibility(
+                visible = !state.hasDialogOpen,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier.align(Alignment.TopEnd)
+            ) {
+                LandscapeTopRightCluster(
+                    state = state,
+                    manageOpen = showManageMenu,
+                    onToggleManage = { showManageMenu = !showManageMenu },
+                    onOpenCompass = {
+                        showManageMenu = false
+                        showCompassSheet = true
+                    },
+                    onSwapCompass = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onSwapCompass()
+                    },
+                    onClearCompass = onClearCompass,
+                    onAction = handleHudAction
+                )
+            }
+
+            // Right-Edge Vertical Thumb Rail (Undo / Zoom / Build Categories & Tools)
+            AnimatedVisibility(
+                visible = !state.hasDialogOpen && !showSettingsSheet && !showCompassSheet && state.saveLoadMode == 0,
+                enter = slideInHorizontally { it } + fadeIn(),
+                exit = slideOutHorizontally { it } + fadeOut(),
+                modifier = Modifier.align(Alignment.BottomEnd)
+            ) {
+                RightEdgeThumbRail(
+                    state = state,
+                    buildDrawerOpen = buildDrawerOpen,
+                    activeBuildBar = activeBuildBar,
+                    onToggleBuildDrawer = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        if (activeBuildBar != null) {
+                            activeBuildBar = null
+                            buildDrawerOpen = false
+                            onAction(HudAction.CANCEL_TOOL)
+                        } else {
+                            buildDrawerOpen = !buildDrawerOpen
+                        }
+                    },
+                    onSelectBuildBar = { bar ->
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        if (activeBuildBar == bar) {
+                            activeBuildBar = null
+                            onAction(HudAction.CANCEL_TOOL)
+                        } else {
+                            activeBuildBar = bar
+                            buildDrawerOpen = true
+                        }
+                    },
+                    onSelectBuildTool = { cat, wid ->
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onSelectBuildTool(cat, wid)
+                    },
+                    onUndo = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onUndoLastAction()
+                    },
+                    onAction = handleHudAction
+                )
+            }
+
+            // Floating Tap-to-Preview Confirm Pill (Bottom Center, only when building or picking station order!)
+            AnimatedVisibility(
+                visible = (state.activeTool || state.orderPickVehicleId >= 0) && !state.hasDialogOpen && !state.confirmPending,
+                enter = slideInVertically { it } + fadeIn(),
+                exit = slideOutVertically { it } + fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 2.dp)
+            ) {
+                FloatingPreviewConfirmBar(
+                    state = state,
+                    onConfirm = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onConfirmPreview()
+                    },
+                    onRotate = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onRotatePreview()
+                    },
+                    onClear = onClearPreview,
+                    onTogglePaintMode = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onSetPaintDragMode(!state.paintDragMode)
+                    },
+                    onCancelTool = {
+                        onAction(HudAction.CANCEL_TOOL)
+                    },
+                    onCancelOrderPick = {
+                        onStartOrderMapPick(-1)
+                    }
+                )
+            }
+
+            AnimatedVisibility(
+                visible = showManageMenu && !state.hasDialogOpen,
                 enter = fadeIn(),
                 exit = fadeOut(),
                 modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(12.dp)
+                    .align(Alignment.TopEnd)
+                    .padding(top = 42.dp)
             ) {
-                ModernSurveyCard(onChoice = onSurveyChoice)
+                ModernManageMenuSheet(
+                    onOpenFleet = { tab ->
+                        showManageMenu = false
+                        activeFleetTab = tab
+                    },
+                    onOpenTowns = {
+                        showManageMenu = false
+                        activeDirectoryMode = 0
+                    },
+                    onOpenIndustries = {
+                        showManageMenu = false
+                        activeDirectoryMode = 1
+                    },
+                    onOpenFinances = {
+                        showManageMenu = false
+                        showFinancesSheet = true
+                    },
+                    onSave = {
+                        showManageMenu = false
+                        onAction(HudAction.SAVE_GAME)
+                    },
+                    onLoad = {
+                        showManageMenu = false
+                        onAction(HudAction.LOAD_GAME)
+                    },
+                    onOpenSettings = {
+                        showManageMenu = false
+                        showSettingsSheet = true
+                    },
+                    onDismiss = { showManageMenu = false }
+                )
             }
-        } else {
-            InGameTopBar(
-                state = state,
-                onOpenSettings = { showSettingsSheet = true },
-                onAction = onAction,
-                modifier = Modifier.align(Alignment.TopCenter)
-            )
-
-            InGameRightControls(
-                state = state,
-                onAction = onAction,
-                modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .padding(end = 4.dp)
-            )
 
             AnimatedVisibility(
                 visible = state.confirmPending,
@@ -202,7 +579,7 @@ fun OpenTTDHudOverlay(
                 exit = slideOutVertically { -it } + fadeOut(),
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .padding(top = 54.dp)
+                    .padding(top = 46.dp)
             ) {
                 ModernConstructionConfirmBar(
                     caption = state.confirmCaption,
@@ -211,31 +588,388 @@ fun OpenTTDHudOverlay(
                     onApply = { onResolveConfirm(true) }
                 )
             }
+        }
 
-            AnimatedVisibility(
-                visible = !state.hasDialogOpen,
-                enter = slideInVertically { it } + fadeIn(),
-                exit = slideOutVertically { it } + fadeOut(),
-                modifier = Modifier.align(Alignment.BottomCenter)
-            ) {
-                InGameBottomDock(
-                    activeBuildBar = activeBuildBar,
-                    onSelectBuildBar = { bar ->
-                        activeBuildBar = if (activeBuildBar == bar) {
-                            onAction(HudAction.CANCEL_TOOL)
-                            null
-                        } else {
-                            bar
-                        }
-                    },
-                    onSelectBuildTool = { cat, wid -> onSelectBuildTool(cat, wid) },
-                    onCloseBuildBar = {
-                        activeBuildBar = null
-                        onAction(HudAction.CANCEL_TOOL)
-                    },
-                    onAction = onAction
-                )
-            }
+        AnimatedVisibility(
+            visible = showFinancesSheet && !state.hasDialogOpen,
+            enter = slideInHorizontally { -it } + fadeIn(),
+            exit = slideOutHorizontally { -it } + fadeOut(),
+            modifier = Modifier.align(Alignment.CenterStart)
+        ) {
+            ModernFinancesSheet(
+                onGetFinances = onGetFinances,
+                onLoanAction = onLoanAction,
+                onDismiss = { showFinancesSheet = false }
+            )
+        }
+
+        AnimatedVisibility(
+            visible = activeDirectoryMode != null && !state.hasDialogOpen,
+            enter = slideInHorizontally { -it } + fadeIn(),
+            exit = slideOutHorizontally { -it } + fadeOut(),
+            modifier = Modifier.align(Alignment.CenterStart)
+        ) {
+            ModernDirectorySheet(
+                isIndustry = activeDirectoryMode == 1,
+                onGetTowns = onGetTowns,
+                onGetIndustries = onGetIndustries,
+                onJumpToTile = { tile ->
+                    activeDirectoryMode = null
+                    onJumpToTile(tile)
+                },
+                onDismiss = { activeDirectoryMode = null }
+            )
+        }
+
+        AnimatedVisibility(
+            visible = activeFleetTab != null && !state.hasDialogOpen,
+            enter = slideInHorizontally { -it } + fadeIn(),
+            exit = slideOutHorizontally { -it } + fadeOut(),
+            modifier = Modifier.align(Alignment.CenterStart)
+        ) {
+            ModernFleetSheet(
+                initialTab = activeFleetTab ?: 0,
+                onGetFleet = onGetFleet,
+                onJumpToTile = { tile ->
+                    activeFleetTab = null
+                    onJumpToTile(tile)
+                },
+                onOpenClassicEntity = { type, id ->
+                    activeFleetTab = null
+                    onOpenClassicEntity(type, id)
+                },
+                onDismiss = { activeFleetTab = null }
+            )
+        }
+
+        AnimatedVisibility(
+            visible = state.smallMapOpen && !state.hasDialogOpen,
+            enter = slideInHorizontally { -it } + fadeIn(),
+            exit = slideOutHorizontally { -it } + fadeOut(),
+            modifier = Modifier.align(Alignment.CenterStart)
+        ) {
+            ModernSmallMapSheet(
+                onGetMinimapPixels = onGetMinimapPixels,
+                onJumpToFrac = onJumpToMapFrac,
+                onDismiss = onCloseSmallMap
+            )
+        }
+
+        AnimatedVisibility(
+            visible = state.saveLoadMode != 0 && !state.hasDialogOpen,
+            enter = slideInHorizontally { -it } + fadeIn(),
+            exit = slideOutHorizontally { -it } + fadeOut(),
+            modifier = Modifier.align(Alignment.CenterStart)
+        ) {
+            ModernSaveLoadSheet(
+                isSave = state.saveLoadMode == 2,
+                onGetSaveGames = onGetSaveGames,
+                onLoad = onLoadSaveGame,
+                onSave = onSaveGame,
+                onDelete = onDeleteSaveGame,
+                onDismiss = onCloseSaveLoad
+            )
+        }
+
+        AnimatedVisibility(
+            visible = state.errorPending,
+            enter = slideInVertically { -it } + fadeIn(),
+            exit = slideOutVertically { -it } + fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = 56.dp)
+        ) {
+            ModernErrorBanner(
+                summary = state.errorSummary,
+                detailed = state.errorDetailed,
+                extra = state.errorExtra,
+                isCritical = state.errorCritical,
+                hasLocation = state.errorHasLocation,
+                onLocate = { onDismissError(true) },
+                onDismiss = { onDismissError(false) }
+            )
+        }
+
+        AnimatedVisibility(
+            visible = state.queryPending,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.align(Alignment.Center)
+        ) {
+            ModernQueryDialog(
+                caption = state.queryCaption,
+                message = state.queryMessage,
+                onNo = { onResolveQuery(false) },
+                onYes = { onResolveQuery(true) }
+            )
+        }
+
+        AnimatedVisibility(
+            visible = state.textInputPending,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.align(Alignment.Center)
+        ) {
+            ModernTextInputDialog(
+                caption = state.textInputCaption,
+                initialText = state.textInputInitial,
+                maxLen = state.textInputMaxLen,
+                onCancel = { onResolveTextInput(false, "") },
+                onConfirm = { text -> onResolveTextInput(true, text) }
+            )
+        }
+
+        AnimatedVisibility(
+            visible = state.railStationOpen && !state.hasDialogOpen,
+            enter = slideInHorizontally { -it } + fadeIn(),
+            exit = slideOutHorizontally { -it } + fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(start = 16.dp, top = 74.dp)
+        ) {
+            ModernStationConfigBar(
+                packedState = state.stationConfigPacked,
+                onGetState = onGetRailStationState,
+                onClickWidget = onClickRailStationWidget,
+                onClose = { onAction(HudAction.CANCEL_TOOL) }
+            )
+        }
+
+        AnimatedVisibility(
+            visible = state.railSignalOpen && !state.hasDialogOpen,
+            enter = slideInHorizontally { -it } + fadeIn(),
+            exit = slideOutHorizontally { -it } + fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(start = 16.dp, top = 74.dp)
+        ) {
+            ModernSignalConfigBar(
+                onGetState = onGetSignalState,
+                onClickWidget = onClickSignalWidget,
+                onClose = { onAction(HudAction.CANCEL_TOOL) }
+            )
+        }
+
+        AnimatedVisibility(
+            visible = state.stationViewId >= 0 && !state.hasDialogOpen,
+            enter = slideInHorizontally { -it } + fadeIn(),
+            exit = slideOutHorizontally { -it } + fadeOut(),
+            modifier = Modifier.align(Alignment.CenterStart)
+        ) {
+            ModernStationViewSheet(
+                stationId = state.stationViewId,
+                onGetInfo = onGetStationInfo,
+                onRename = onRenameStation,
+                onJumpToTile = { tile ->
+                    onCloseStationView()
+                    onJumpToTile(tile)
+                },
+                onDismiss = onCloseStationView
+            )
+        }
+
+        AnimatedVisibility(
+            visible = state.townViewId >= 0 && !state.hasDialogOpen,
+            enter = slideInHorizontally { -it } + fadeIn(),
+            exit = slideOutHorizontally { -it } + fadeOut(),
+            modifier = Modifier.align(Alignment.CenterStart)
+        ) {
+            ModernTownViewSheet(
+                townId = state.townViewId,
+                onGetInfo = onGetTownInfo,
+                onTownAction = onTownAction,
+                onJumpToTile = { tile ->
+                    onCloseTownView()
+                    onJumpToTile(tile)
+                },
+                onDismiss = onCloseTownView
+            )
+        }
+
+        AnimatedVisibility(
+            visible = state.industryViewId >= 0 && !state.hasDialogOpen,
+            enter = slideInHorizontally { -it } + fadeIn(),
+            exit = slideOutHorizontally { -it } + fadeOut(),
+            modifier = Modifier.align(Alignment.CenterStart)
+        ) {
+            ModernIndustryViewSheet(
+                industryId = state.industryViewId,
+                onGetInfo = onGetIndustryInfo,
+                onJumpToTile = { tile ->
+                    onCloseIndustryView()
+                    onJumpToTile(tile)
+                },
+                onDismiss = onCloseIndustryView
+            )
+        }
+
+        AnimatedVisibility(
+            visible = state.depotTile >= 0 && !state.hasDialogOpen,
+            enter = slideInHorizontally { -it } + fadeIn(),
+            exit = slideOutHorizontally { -it } + fadeOut(),
+            modifier = Modifier.align(Alignment.CenterStart)
+        ) {
+            ModernDepotSheet(
+                depotTile = state.depotTile,
+                depotTypeRaw = state.depotType,
+                onGetVehicles = onGetDepotVehicles,
+                onGetEngines = onGetBuildableEngines,
+                onBuy = onBuyVehicle,
+                onSell = onSellVehicle,
+                onStartStop = { vid -> onVehicleAction(vid, 0) },
+                onOpenVehicle = { vid ->
+                    onCloseDepot()
+                    onOpenClassicEntity(state.depotType and 0x3, vid)
+                },
+                onDismiss = onCloseDepot
+            )
+        }
+
+        AnimatedVisibility(
+            visible = state.vehicleViewId >= 0 && state.orderPickVehicleId < 0 && !state.hasDialogOpen,
+            enter = slideInHorizontally { -it } + fadeIn(),
+            exit = slideOutHorizontally { -it } + fadeOut(),
+            modifier = Modifier.align(Alignment.CenterStart)
+        ) {
+            ModernVehicleSheet(
+                vehicleId = state.vehicleViewId,
+                initialTab = state.vehicleTabRequest,
+                onGetDetails = onGetVehicleDetails,
+                onAction = onVehicleAction,
+                onGetStations = onGetPlayerStations,
+                onAddOrder = onAddVehicleOrder,
+                onDeleteOrder = onDeleteVehicleOrder,
+                onStartOrderMapPick = { onStartOrderMapPick(state.vehicleViewId) },
+                onModifyOrder = onModifyVehicleOrder,
+                onGetRefitOptions = onGetVehicleRefitOptions,
+                onRefit = onRefitVehicle,
+                onJumpToTile = { tile ->
+                    onCloseVehicleView()
+                    onJumpToTile(tile)
+                },
+                onDismiss = onCloseVehicleView
+            )
+        }
+
+        AnimatedVisibility(
+            visible = state.bridgeActive && !state.hasDialogOpen,
+            enter = slideInHorizontally { -it } + fadeIn(),
+            exit = slideOutHorizontally { -it } + fadeOut(),
+            modifier = Modifier.align(Alignment.CenterStart)
+        ) {
+            ModernBridgeSheet(
+                onGetBridges = onGetAvailableBridges,
+                onBuild = onBuildBridge,
+                onDismiss = onCloseBridgePicker
+            )
+        }
+
+        AnimatedVisibility(
+            visible = state.roadStationOpen && !state.hasDialogOpen,
+            enter = slideInHorizontally { -it } + fadeIn(),
+            exit = slideOutHorizontally { -it } + fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(start = 16.dp, top = 74.dp)
+        ) {
+            ModernRoadStationBar(
+                packedState = state.stationConfigPacked,
+                onGetState = onGetRoadStationState,
+                onClickWidget = onClickRoadStationWidget,
+                onClose = { onAction(HudAction.CANCEL_TOOL) }
+            )
+        }
+
+        AnimatedVisibility(
+            visible = state.depotDirMode > 0 && !state.hasDialogOpen,
+            enter = slideInHorizontally { -it } + fadeIn(),
+            exit = slideOutHorizontally { -it } + fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(start = 16.dp, top = 74.dp)
+        ) {
+            ModernDirectionBar(
+                mode = state.depotDirMode,
+                selected = state.depotDirSelected,
+                onSelect = { dir -> onClickDepotDir(state.depotDirMode, dir) },
+                onClose = { onAction(HudAction.CANCEL_TOOL) }
+            )
+        }
+
+        AnimatedVisibility(
+            visible = state.airportOpen && !state.hasDialogOpen,
+            enter = slideInHorizontally { -it } + fadeIn(),
+            exit = slideOutHorizontally { -it } + fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(start = 16.dp, top = 74.dp)
+        ) {
+            ModernAirportDrawer(
+                onGetAirports = onGetAirports,
+                onSelectAirport = onSelectAirport,
+                onClose = { onAction(HudAction.CANCEL_TOOL) }
+            )
+        }
+
+        AnimatedVisibility(
+            visible = showCompassSheet && !state.hasDialogOpen,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.align(Alignment.Center)
+        ) {
+            ModernCompassSheet(
+                swapped = state.compassSwapped,
+                onGetInfo = onGetCompassInfo,
+                onPickOnMap = { mode ->
+                    showCompassSheet = false
+                    onStartCompassPick(mode)
+                },
+                onGetTowns = onGetTowns,
+                onGetIndustries = onGetIndustries,
+                onGetFleet = onGetFleet,
+                onSetTile = onSetCompassTile,
+                onSwap = onSwapCompass,
+                onClear = {
+                    onClearCompass()
+                    showCompassSheet = false
+                },
+                onDismiss = { showCompassSheet = false }
+            )
+        }
+
+        AnimatedVisibility(
+            visible = state.newsPending && !state.hasDialogOpen,
+            enter = slideInVertically { -it } + fadeIn(),
+            exit = slideOutVertically { -it } + fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(top = 52.dp, end = 8.dp)
+        ) {
+            ModernNewsBanner(headline = state.newsHeadline, onDismiss = onDismissNews)
+        }
+
+        AnimatedVisibility(
+            visible = state.landInfoTile >= 0 && !state.hasDialogOpen,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = 56.dp)
+        ) {
+            ModernLandInfoBanner(
+                tile = state.landInfoTile,
+                onGetInfo = onGetLandInfo,
+                onDismiss = onCloseLandInfo
+            )
+        }
+
+        AnimatedVisibility(
+            visible = state.modalProgressActive,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.align(Alignment.Center)
+        ) {
+            ModernLoadingOverlay()
         }
 
         AnimatedVisibility(
@@ -288,88 +1022,166 @@ fun OpenTTDHudOverlay(
 private fun ModernMainMenu(
     onNewGame: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenOnlineContent: () -> Unit,
+    onOpenNewGRFs: () -> Unit,
+    newgrfCount: Int,
+    hdInstalled: Boolean,
+    hdDownloading: Boolean,
+    hdProgress: Float,
+    hdNeedsRestart: Boolean,
+    onUpgradeHd: () -> Unit,
+    onRestartApp: () -> Unit,
     onAction: (Int) -> Unit
 ) {
-    Surface(
-        shape = RoundedCornerShape(24.dp),
-        color = GlassBg,
-        border = BorderStroke(1.dp, GlassBorder),
-        shadowElevation = 16.dp,
-        modifier = Modifier
-            .widthIn(min = 280.dp, max = 330.dp)
-            .padding(start = 16.dp)
-    ) {
-        Column(
-            modifier = Modifier.padding(22.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+    Box(modifier = Modifier.fillMaxSize()) {
+        // Top-Left: Minimalist floating brand badge (keeps 85%+ of live diorama visible)
+        Surface(
+            shape = CircleShape,
+            color = GlassBg,
+            border = BorderStroke(1.dp, GlassBorder),
+            shadowElevation = 8.dp,
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(4.dp)
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    text = "OPENTTD",
-                    color = TextPrimary,
-                    fontSize = 28.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    letterSpacing = 1.5.sp
-                )
-                Text(
-                    text = "TRANSPORT TYCOON • MOBILE",
-                    color = AccentSky,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 1.2.sp
-                )
-            }
-
-            Spacer(modifier = Modifier.height(4.dp))
-
-            Button(
-                onClick = onNewGame,
-                shape = RoundedCornerShape(14.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = AccentEmerald),
-                contentPadding = PaddingValues(vertical = 14.dp, horizontal = 18.dp),
-                modifier = Modifier.fillMaxWidth()
+            Row(
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = Color(0xFF022C22))
-                Spacer(modifier = Modifier.width(8.dp))
+                Icon(Icons.Rounded.Train, contentDescription = null, tint = AccentEmerald, modifier = Modifier.size(20.dp))
                 Text(
-                    text = "New Game",
-                    color = Color(0xFF022C22),
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold
+                    text = "TTD",
+                    color = TextPrimary,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    letterSpacing = 1.4.sp
                 )
+                Surface(
+                    shape = CircleShape,
+                    color = AccentSky.copy(alpha = 0.18f),
+                    border = BorderStroke(1.dp, AccentSky.copy(alpha = 0.45f))
+                ) {
+                    Text(
+                        text = "NEXT",
+                        color = AccentSky,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 1.sp,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                    )
+                }
             }
+        }
 
-            MenuSecondaryButton("Load Game", Icons.Rounded.FolderOpen) { onAction(HudAction.LOAD_GAME) }
-            MenuSecondaryButton("Online Content", Icons.Rounded.CloudDownload) { onAction(HudAction.ONLINE_CONTENT) }
-            MenuSecondaryButton("Game Options", Icons.Rounded.Tune, onOpenSettings)
+        // Top-Right: Compact HD Graphics & Mods status pill
+        Row(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (hdNeedsRestart) {
+                Surface(
+                    onClick = onRestartApp,
+                    shape = CircleShape,
+                    color = AccentAmber,
+                    shadowElevation = 8.dp
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(Icons.Rounded.RestartAlt, contentDescription = null, tint = Color(0xFF271700), modifier = Modifier.size(16.dp))
+                        Text("Restart for 4x HD", color = Color(0xFF271700), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            } else if (!hdInstalled) {
+                Surface(
+                    onClick = onUpgradeHd,
+                    shape = CircleShape,
+                    color = GlassBgElevated,
+                    border = BorderStroke(1.dp, AccentSky.copy(alpha = 0.55f)),
+                    shadowElevation = 8.dp
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = AccentSky, modifier = Modifier.size(16.dp))
+                        Text(
+                            text = if (hdDownloading) "4x HD ${(hdProgress * 100).toInt()}%" else "Get 4x HD (384 MB)",
+                            color = TextPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+        }
+
+        // Bottom-Center: Sleek horizontal AAA game command dock
+        Surface(
+            shape = CircleShape,
+            color = GlassBgElevated,
+            border = BorderStroke(1.dp, GlassBorder),
+            shadowElevation = 14.dp,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 6.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Button(
+                    onClick = onNewGame,
+                    shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(containerColor = AccentEmerald),
+                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp)
+                ) {
+                    Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = Color(0xFF022C22), modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("New Game", color = Color(0xFF022C22), fontSize = 14.sp, fontWeight = FontWeight.ExtraBold)
+                }
+
+                MenuDockPill("Load", Icons.Rounded.FolderOpen) { onAction(HudAction.LOAD_GAME) }
+                MenuDockPill("Content", Icons.Rounded.CloudDownload, onOpenOnlineContent)
+                MenuDockPill(if (newgrfCount > 0) "Mods ($newgrfCount)" else "Mods", Icons.Rounded.Extension, onOpenNewGRFs)
+                MenuDockPill("Options", Icons.Rounded.Tune, onOpenSettings)
+            }
         }
     }
 }
 
 @Composable
-private fun MenuSecondaryButton(label: String, icon: ImageVector, onClick: () -> Unit) {
+private fun MenuDockPill(label: String, icon: ImageVector, onClick: () -> Unit) {
     Surface(
         onClick = onClick,
-        shape = RoundedCornerShape(14.dp),
-        color = Color(0x22FFFFFF),
-        border = BorderStroke(1.dp, Color(0x22FFFFFF)),
-        modifier = Modifier.fillMaxWidth()
+        shape = CircleShape,
+        color = Color(0x1EFFFFFF),
+        border = BorderStroke(1.dp, Color(0x28FFFFFF))
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Icon(icon, contentDescription = null, tint = AccentSky, modifier = Modifier.size(20.dp))
-            Text(label, color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            Icon(icon, contentDescription = null, tint = AccentSky, modifier = Modifier.size(17.dp))
+            Text(label, color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
         }
     }
 }
 
 @Composable
-private fun InGameTopBar(
+private fun LandscapeTopLeftPill(
     state: HudState,
-    onOpenSettings: () -> Unit,
     onAction: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -380,77 +1192,159 @@ private fun InGameTopBar(
         "£${nf.format(state.money)}"
     }
 
-    Row(
-        modifier = modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
+    Surface(
+        shape = CircleShape,
+        color = GlassBg,
+        border = BorderStroke(1.dp, GlassBorder),
+        shadowElevation = 8.dp,
+        modifier = modifier
     ) {
-        // Left: Date & Speed Controls
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .clickable { onAction(HudAction.OPEN_FINANCES) }
+                    .padding(horizontal = 6.dp, vertical = 2.dp)
+            ) {
+                Icon(Icons.Rounded.AccountBalanceWallet, contentDescription = null, tint = AccentEmerald, modifier = Modifier.size(14.dp))
+                Text(moneyText, color = AccentEmerald, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            }
+
+            Box(modifier = Modifier.width(1.dp).height(14.dp).background(GlassBorder))
+
+            Text(
+                text = "${state.day} $monthName ${state.year}",
+                color = TextPrimary,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(horizontal = 2.dp)
+            )
+
+            HudIconPill(
+                icon = if (state.isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                active = state.isPaused,
+                activeColor = AccentAmber,
+                compact = true,
+                onClick = { onAction(HudAction.TOGGLE_PAUSE) }
+            )
+
+            HudIconPill(
+                icon = Icons.Rounded.FastForward,
+                active = state.isFastForward,
+                activeColor = AccentSky,
+                compact = true,
+                onClick = { onAction(HudAction.TOGGLE_FAST_FORWARD) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun LandscapeTopRightCluster(
+    state: HudState,
+    manageOpen: Boolean,
+    onToggleManage: () -> Unit,
+    onOpenCompass: () -> Unit,
+    onSwapCompass: () -> Unit,
+    onClearCompass: () -> Unit,
+    onAction: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        if (state.compassPickMode > 0) {
+            Surface(
+                shape = CircleShape,
+                color = GlassBgElevated,
+                border = BorderStroke(1.dp, AccentSky),
+                shadowElevation = 8.dp
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Icon(Icons.Rounded.TouchApp, contentDescription = null, tint = AccentSky, modifier = Modifier.size(14.dp))
+                    Text(
+                        text = if (state.compassPickMode == 1) "Tap Start (A)" else "Tap Target (B)",
+                        color = TextPrimary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    IconButton(onClick = onClearCompass, modifier = Modifier.size(18.dp)) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Cancel pick", tint = TextMuted, modifier = Modifier.size(13.dp))
+                    }
+                }
+            }
+        } else if (state.compassActive) {
+            val dirLabels = remember { listOf("N", "NE", "E", "SE", "S", "SW", "W", "NW") }
+            val dirLabel = dirLabels.getOrElse(state.compassDir.coerceIn(0, 7)) { "N" }
+            Surface(
+                onClick = onOpenCompass,
+                shape = CircleShape,
+                color = GlassBg,
+                border = BorderStroke(1.dp, AccentEmerald.copy(alpha = 0.7f)),
+                shadowElevation = 8.dp
+            ) {
+                Row(
+                    modifier = Modifier.padding(start = 8.dp, end = 4.dp, top = 3.dp, bottom = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Navigation,
+                        contentDescription = "Direction $dirLabel",
+                        tint = AccentEmerald,
+                        modifier = Modifier
+                            .size(15.dp)
+                            .rotate(state.compassDir * 45f)
+                    )
+                    Text(dirLabel, color = AccentEmerald, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
+                    Surface(
+                        onClick = onSwapCompass,
+                        shape = CircleShape,
+                        color = Color(0x22FFFFFF)
+                    ) {
+                        Text(
+                            text = if (state.compassSwapped) "B→A" else "A→B",
+                            color = TextPrimary,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                        )
+                    }
+                    IconButton(onClick = onClearCompass, modifier = Modifier.size(18.dp)) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Clear compass", tint = TextMuted, modifier = Modifier.size(13.dp))
+                    }
+                }
+            }
+        }
+
         Surface(
-            shape = RoundedCornerShape(18.dp),
+            shape = CircleShape,
             color = GlassBg,
             border = BorderStroke(1.dp, GlassBorder),
             shadowElevation = 8.dp
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
-                Text(
-                    text = "${state.day} $monthName ${state.year}",
-                    color = TextPrimary,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.padding(horizontal = 6.dp)
-                )
-
-                HudIconPill(
-                    icon = if (state.isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
-                    active = state.isPaused,
-                    activeColor = AccentAmber,
-                    onClick = { onAction(HudAction.TOGGLE_PAUSE) }
-                )
-
-                HudIconPill(
-                    icon = Icons.Rounded.FastForward,
-                    active = state.isFastForward,
-                    activeColor = AccentSky,
-                    onClick = { onAction(HudAction.TOGGLE_FAST_FORWARD) }
-                )
-            }
-        }
-
-        // Right: Cash & Quick Menu (when no dialog is covering top-right)
-        if (!state.hasDialogOpen) {
-            Surface(
-                shape = RoundedCornerShape(18.dp),
-                color = GlassBg,
-                border = BorderStroke(1.dp, GlassBorder),
-                shadowElevation = 8.dp
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable { onAction(HudAction.OPEN_FINANCES) }
-                            .padding(horizontal = 8.dp, vertical = 4.dp)
-                    ) {
-                        Icon(Icons.Rounded.AccountBalanceWallet, contentDescription = null, tint = AccentEmerald, modifier = Modifier.size(16.dp))
-                        Text(moneyText, color = AccentEmerald, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                    }
-
-                    HudIconPill(icon = Icons.Rounded.Save, active = false, activeColor = AccentSky) {
-                        onAction(HudAction.SAVE_GAME)
-                    }
-                    HudIconPill(icon = Icons.Rounded.Settings, active = false, activeColor = AccentSky, onClick = onOpenSettings)
+                HudIconPill(icon = Icons.Rounded.Explore, active = state.compassActive, activeColor = AccentEmerald, compact = true, onClick = onOpenCompass)
+                HudIconPill(icon = Icons.Rounded.Map, active = state.smallMapOpen, activeColor = AccentSky, compact = true) {
+                    onAction(HudAction.OPEN_MAP)
                 }
+                HudIconPill(icon = Icons.Rounded.Apps, active = manageOpen, activeColor = AccentSky, compact = true, onClick = onToggleManage)
             }
         }
     }
@@ -461,198 +1355,486 @@ private fun HudIconPill(
     icon: ImageVector,
     active: Boolean,
     activeColor: Color,
+    enabled: Boolean = true,
+    compact: Boolean = false,
     onClick: () -> Unit
 ) {
     Surface(
-        onClick = onClick,
+        onClick = { if (enabled) onClick() },
         shape = CircleShape,
         color = if (active) activeColor.copy(alpha = 0.25f) else Color(0x1AFFFFFF),
         border = if (active) BorderStroke(1.dp, activeColor) else null
     ) {
         Box(
-            modifier = Modifier.size(34.dp),
+            modifier = Modifier.size(if (compact) 28.dp else 32.dp),
             contentAlignment = Alignment.Center
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = if (active) activeColor else TextPrimary,
-                modifier = Modifier.size(18.dp)
+                tint = when {
+                    !enabled -> TextMuted.copy(alpha = 0.35f)
+                    active -> activeColor
+                    else -> TextPrimary
+                },
+                modifier = Modifier.size(if (compact) 15.dp else 17.dp)
             )
         }
     }
 }
 
 @Composable
-private fun InGameRightControls(
+private fun RightEdgeThumbRail(
     state: HudState,
+    buildDrawerOpen: Boolean,
+    activeBuildBar: BuildBarType?,
+    onToggleBuildDrawer: () -> Unit,
+    onSelectBuildBar: (BuildBarType) -> Unit,
+    onSelectBuildTool: (category: Int, widgetId: Int) -> Unit,
+    onUndo: () -> Unit,
     onAction: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Column(
-        modifier = modifier,
-        horizontalAlignment = Alignment.End,
-        verticalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        if (state.activeTool) {
-            Surface(
-                onClick = { onAction(HudAction.CANCEL_TOOL) },
-                shape = CircleShape,
-                color = GlassBgElevated,
-                border = BorderStroke(1.dp, AccentCoral),
-                shadowElevation = 6.dp
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Icon(Icons.Rounded.Close, contentDescription = null, tint = AccentCoral, modifier = Modifier.size(16.dp))
-                    Text("Cancel", color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                }
-            }
-        }
+    var activeWidget by remember(activeBuildBar) { mutableIntStateOf(-1) }
+    var removeMode by remember(activeBuildBar) { mutableStateOf(false) }
 
+    LaunchedEffect(state.activeTool) {
+        if (!state.activeTool) {
+            activeWidget = -1
+            removeMode = false
+        }
+    }
+
+    val tools = remember(activeBuildBar) {
+        when (activeBuildBar) {
+            BuildBarType.RAIL -> listOf(
+                BuildToolItem("Track", Icons.Rounded.Timeline, 5, AccentSky),
+                BuildToolItem("Station", Icons.Rounded.Train, 9, AccentEmerald),
+                BuildToolItem("Depot", Icons.Rounded.Warehouse, 7, AccentSky),
+                BuildToolItem("Signals", Icons.Rounded.Traffic, 10, AccentAmber),
+                BuildToolItem("Bridge", Icons.Rounded.Architecture, 11, AccentSky),
+                BuildToolItem("Tunnel", Icons.Rounded.Subway, 12, AccentSky),
+                BuildToolItem("Waypt", Icons.Rounded.Flag, 8, AccentSky),
+                BuildToolItem("Remove", Icons.Rounded.LayersClear, 13, AccentAmber),
+                BuildToolItem("Clear", Icons.Rounded.DeleteForever, 6, AccentCoral)
+            )
+            BuildBarType.ROAD, BuildBarType.TRAM -> listOf(
+                BuildToolItem("Road", Icons.Rounded.AddRoad, 3, AccentAmber),
+                BuildToolItem("Bus", Icons.Rounded.DirectionsBus, 7, AccentEmerald),
+                BuildToolItem("Truck", Icons.Rounded.LocalShipping, 8, AccentEmerald),
+                BuildToolItem("Depot", Icons.Rounded.Warehouse, 5, AccentAmber),
+                BuildToolItem("Bridge", Icons.Rounded.Architecture, 10, AccentSky),
+                BuildToolItem("Tunnel", Icons.Rounded.Subway, 11, AccentSky),
+                BuildToolItem("1-Way", Icons.AutoMirrored.Rounded.ArrowForward, 9, AccentAmber),
+                BuildToolItem("Remove", Icons.Rounded.LayersClear, 12, AccentAmber),
+                BuildToolItem("Clear", Icons.Rounded.DeleteForever, 4, AccentCoral)
+            )
+            BuildBarType.DOCK -> listOf(
+                BuildToolItem("Dock", Icons.Rounded.DirectionsBoat, 4, AccentEmerald),
+                BuildToolItem("Depot", Icons.Rounded.Warehouse, 3, AccentSky),
+                BuildToolItem("Canal", Icons.Rounded.Water, 0, AccentSky),
+                BuildToolItem("Lock", Icons.Rounded.WaterfallChart, 1, AccentSky),
+                BuildToolItem("Buoy", Icons.Rounded.Anchor, 5, AccentSky),
+                BuildToolItem("Aque", Icons.Rounded.Architecture, 7, AccentSky),
+                BuildToolItem("Clear", Icons.Rounded.DeleteForever, 2, AccentCoral)
+            )
+            BuildBarType.AIRPORT -> listOf(
+                BuildToolItem("Airport", Icons.Rounded.FlightTakeoff, 0, AccentEmerald),
+                BuildToolItem("Clear", Icons.Rounded.DeleteForever, 1, AccentCoral)
+            )
+            BuildBarType.TERRAFORM -> listOf(
+                BuildToolItem("Lower", Icons.Rounded.ArrowDownward, 1, AccentEmerald),
+                BuildToolItem("Raise", Icons.Rounded.ArrowUpward, 2, AccentEmerald),
+                BuildToolItem("Level", Icons.Rounded.DragHandle, 3, AccentEmerald),
+                BuildToolItem("Trees", Icons.Rounded.Park, 6, AccentEmerald),
+                BuildToolItem("Sign", Icons.Rounded.EditLocationAlt, 7, AccentSky),
+                BuildToolItem("Land", Icons.Rounded.Sell, 5, AccentAmber),
+                BuildToolItem("Clear", Icons.Rounded.DeleteForever, 4, AccentCoral)
+            )
+            null -> emptyList()
+        }
+    }
+
+    Row(
+        modifier = modifier.padding(top = 44.dp),
+        verticalAlignment = Alignment.Bottom,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        // Slim Side Utility Rail (Undo + Zoom)
         Surface(
-            shape = RoundedCornerShape(18.dp),
+            shape = RoundedCornerShape(16.dp),
             color = GlassBg,
             border = BorderStroke(1.dp, GlassBorder),
             shadowElevation = 8.dp
         ) {
             Column(
                 modifier = Modifier.padding(4.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                HudIconPill(icon = Icons.Rounded.Add, active = false, activeColor = AccentSky) {
+                HudIconPill(
+                    icon = Icons.AutoMirrored.Rounded.Undo,
+                    active = state.undoCount > 0,
+                    activeColor = AccentAmber,
+                    enabled = state.undoCount > 0,
+                    compact = true,
+                    onClick = onUndo
+                )
+                Box(modifier = Modifier.width(18.dp).height(1.dp).background(GlassBorder))
+                HudIconPill(icon = Icons.Rounded.Add, active = false, activeColor = AccentSky, compact = true) {
                     onAction(HudAction.ZOOM_IN)
                 }
-                HudIconPill(icon = Icons.Rounded.Remove, active = false, activeColor = AccentSky) {
+                HudIconPill(icon = Icons.Rounded.Remove, active = false, activeColor = AccentSky, compact = true) {
                     onAction(HudAction.ZOOM_OUT)
                 }
             }
         }
+
+        // Right-Edge Vertical Build Palette or Compact FAB
+        if (activeBuildBar != null) {
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = GlassBgElevated,
+                border = BorderStroke(1.dp, activeBuildBar.accent.copy(alpha = 0.55f)),
+                shadowElevation = 12.dp,
+                modifier = Modifier
+                    .width(74.dp)
+                    .heightIn(max = 340.dp)
+            ) {
+                Column(
+                    modifier = Modifier.padding(4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Surface(
+                        onClick = { onSelectBuildBar(activeBuildBar) },
+                        shape = RoundedCornerShape(10.dp),
+                        color = Color(0x22FFFFFF),
+                        border = BorderStroke(1.dp, GlassBorder),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(vertical = 5.dp, horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = TextPrimary, modifier = Modifier.size(13.dp))
+                            Spacer(Modifier.width(2.dp))
+                            Text(activeBuildBar.label, color = activeBuildBar.accent, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
+                        }
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        tools.forEach { tool ->
+                            val isRemoveBtn = (activeBuildBar == BuildBarType.RAIL && tool.widgetId == 13) ||
+                                ((activeBuildBar == BuildBarType.ROAD || activeBuildBar == BuildBarType.TRAM) && tool.widgetId == 12)
+                            val selected = if (isRemoveBtn) removeMode else activeWidget == tool.widgetId
+
+                            Surface(
+                                onClick = {
+                                    if (isRemoveBtn) {
+                                        removeMode = !removeMode
+                                        onSelectBuildTool(activeBuildBar.categoryId, tool.widgetId)
+                                    } else if (activeWidget == tool.widgetId && state.activeTool) {
+                                        activeWidget = -1
+                                        onAction(HudAction.CANCEL_TOOL)
+                                    } else {
+                                        activeWidget = tool.widgetId
+                                        onSelectBuildTool(activeBuildBar.categoryId, tool.widgetId)
+                                    }
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (selected) tool.tint.copy(alpha = 0.28f) else Color(0x16FFFFFF),
+                                border = BorderStroke(1.dp, if (selected) tool.tint else Color(0x18FFFFFF)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(vertical = 5.dp, horizontal = 2.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Icon(tool.icon, contentDescription = null, tint = tool.tint, modifier = Modifier.size(16.dp))
+                                    Text(tool.label, color = TextPrimary, fontSize = 9.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else if (buildDrawerOpen) {
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = GlassBgElevated,
+                border = BorderStroke(1.dp, AccentEmerald.copy(alpha = 0.5f)),
+                shadowElevation = 12.dp,
+                modifier = Modifier.width(74.dp)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .padding(5.dp)
+                        .verticalScroll(rememberScrollState()),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    val cats = listOf(
+                        Triple(BuildBarType.RAIL, Icons.Rounded.Train, AccentSky),
+                        Triple(BuildBarType.ROAD, Icons.Rounded.AddRoad, AccentAmber),
+                        Triple(BuildBarType.TRAM, Icons.Rounded.Tram, AccentAmber),
+                        Triple(BuildBarType.DOCK, Icons.Rounded.DirectionsBoat, AccentSky),
+                        Triple(BuildBarType.AIRPORT, Icons.Rounded.Flight, AccentSky),
+                        Triple(BuildBarType.TERRAFORM, Icons.Rounded.Landscape, AccentEmerald)
+                    )
+                    cats.forEach { (bar, ic, tint) ->
+                        Surface(
+                            onClick = { onSelectBuildBar(bar) },
+                            shape = RoundedCornerShape(10.dp),
+                            color = Color(0x18FFFFFF),
+                            border = BorderStroke(1.dp, Color(0x20FFFFFF)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(vertical = 5.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Icon(ic, contentDescription = null, tint = tint, modifier = Modifier.size(16.dp))
+                                Text(bar.label, color = TextPrimary, fontSize = 9.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                    Surface(
+                        onClick = onToggleBuildDrawer,
+                        shape = RoundedCornerShape(10.dp),
+                        color = AccentCoral.copy(alpha = 0.16f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Box(modifier = Modifier.padding(vertical = 4.dp), contentAlignment = Alignment.Center) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Close", tint = AccentCoral, modifier = Modifier.size(14.dp))
+                        }
+                    }
+                }
+            }
+        } else {
+            // Compact Build FAB in Right Thumb Zone
+            Surface(
+                onClick = onToggleBuildDrawer,
+                shape = CircleShape,
+                color = AccentEmerald,
+                shadowElevation = 10.dp
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(Icons.Rounded.Construction, contentDescription = "Build", tint = Color(0xFF022C22), modifier = Modifier.size(18.dp))
+                    Text("Build", color = Color(0xFF022C22), fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
+                }
+            }
+        }
     }
 }
 
 @Composable
-private fun InGameBottomDock(
-    activeBuildBar: BuildBarType?,
-    onSelectBuildBar: (BuildBarType) -> Unit,
-    onSelectBuildTool: (category: Int, widgetId: Int) -> Unit,
-    onCloseBuildBar: () -> Unit,
-    onAction: (Int) -> Unit
+private fun FloatingPreviewConfirmBar(
+    state: HudState,
+    onConfirm: () -> Unit,
+    onRotate: () -> Unit,
+    onClear: () -> Unit,
+    onTogglePaintMode: () -> Unit,
+    onCancelTool: () -> Unit,
+    onCancelOrderPick: () -> Unit
 ) {
-    var selectedCategory by remember { mutableStateOf(DockCategory.BUILD) }
+    val nf = remember { NumberFormat.getIntegerInstance(Locale.US) }
 
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        // Modern Construction Sub-Toolbar when Rail / Road / Tram / Dock / Airport / Terrain is open
-        AnimatedVisibility(
-            visible = activeBuildBar != null,
-            enter = slideInVertically { it / 2 } + fadeIn(),
-            exit = slideOutVertically { it / 2 } + fadeOut()
-        ) {
-            activeBuildBar?.let { bar ->
-                ConstructionSubToolbar(
-                    barType = bar,
-                    onSelectTool = { widgetId -> onSelectBuildTool(bar.categoryId, widgetId) },
-                    onClose = onCloseBuildBar
-                )
-            }
-        }
-
-        // Sub-action bar
-        Surface(
-            shape = RoundedCornerShape(20.dp),
-            color = GlassBg,
-            border = BorderStroke(1.dp, GlassBorder),
-            shadowElevation = 10.dp
-        ) {
-            Row(
-                modifier = Modifier
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                when (selectedCategory) {
-                    DockCategory.BUILD -> {
-                        DockActionChip("Rail", Icons.Rounded.Train, AccentSky, activeBuildBar == BuildBarType.RAIL) {
-                            onSelectBuildBar(BuildBarType.RAIL)
-                        }
-                        DockActionChip("Road", Icons.Rounded.AddRoad, AccentAmber, activeBuildBar == BuildBarType.ROAD) {
-                            onSelectBuildBar(BuildBarType.ROAD)
-                        }
-                        DockActionChip("Tram", Icons.Rounded.Tram, AccentAmber, activeBuildBar == BuildBarType.TRAM) {
-                            onSelectBuildBar(BuildBarType.TRAM)
-                        }
-                        DockActionChip("Dock", Icons.Rounded.DirectionsBoat, AccentSky, activeBuildBar == BuildBarType.DOCK) {
-                            onSelectBuildBar(BuildBarType.DOCK)
-                        }
-                        DockActionChip("Airport", Icons.Rounded.Flight, AccentSky, activeBuildBar == BuildBarType.AIRPORT) {
-                            onSelectBuildBar(BuildBarType.AIRPORT)
-                        }
-                        DockActionChip("Terrain", Icons.Rounded.Landscape, AccentEmerald, activeBuildBar == BuildBarType.TERRAFORM) {
-                            onSelectBuildBar(BuildBarType.TERRAFORM)
-                        }
-                    }
-                    DockCategory.FLEET -> {
-                        DockActionChip("Trains", Icons.Rounded.Train, AccentSky) { onAction(HudAction.OPEN_TRAINS) }
-                        DockActionChip("Road Veh", Icons.Rounded.LocalShipping, AccentAmber) { onAction(HudAction.OPEN_ROAD_VEHS) }
-                        DockActionChip("Ships", Icons.Rounded.DirectionsBoat, AccentSky) { onAction(HudAction.OPEN_SHIPS) }
-                        DockActionChip("Planes", Icons.Rounded.Flight, AccentSky) { onAction(HudAction.OPEN_AIRCRAFT) }
-                        DockActionChip("Stations", Icons.Rounded.Apartment, AccentEmerald) { onAction(HudAction.OPEN_STATIONS) }
-                    }
-                    DockCategory.WORLD -> {
-                        DockActionChip("Map", Icons.Rounded.Map, AccentEmerald) { onAction(HudAction.OPEN_MAP) }
-                        DockActionChip("Towns", Icons.Rounded.LocationCity, AccentSky) { onAction(HudAction.OPEN_TOWNS) }
-                        DockActionChip("Industries", Icons.Rounded.Factory, AccentAmber) { onAction(HudAction.OPEN_INDUSTRIES) }
-                        DockActionChip("Finances", Icons.Rounded.AccountBalance, AccentEmerald) { onAction(HudAction.OPEN_FINANCES) }
-                    }
-                }
-            }
-        }
-
-        // Category switcher pills
+    if (state.orderPickVehicleId >= 0) {
         Surface(
             shape = CircleShape,
             color = GlassBgElevated,
-            border = BorderStroke(1.dp, GlassBorder),
-            shadowElevation = 6.dp
+            border = BorderStroke(1.dp, AccentSky),
+            shadowElevation = 12.dp
         ) {
             Row(
-                modifier = Modifier.padding(4.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                DockCategory.entries.forEach { cat ->
-                    val selected = cat == selectedCategory
+                Icon(Icons.Rounded.AddLocationAlt, contentDescription = null, tint = AccentSky, modifier = Modifier.size(16.dp))
+                Text("Tap a Station on the map to add stop", color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Surface(
+                    onClick = onCancelOrderPick,
+                    shape = CircleShape,
+                    color = AccentCoral.copy(alpha = 0.22f)
+                ) {
+                    Text("Done", color = AccentCoral, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp))
+                }
+            }
+        }
+        return
+    }
+
+    if (state.previewMode == 0) {
+        Surface(
+            shape = CircleShape,
+            color = GlassBg,
+            border = BorderStroke(1.dp, GlassBorder),
+            shadowElevation = 8.dp
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(Icons.Rounded.TouchApp, contentDescription = null, tint = AccentSky, modifier = Modifier.size(15.dp))
+                Text(
+                    text = when {
+                        state.paintDragMode -> "Drag on map to lay"
+                        state.previewTwoPoint -> "Pan freely • Tap Point A"
+                        else -> "Pan freely • Tap tile to place"
+                    },
+                    color = TextPrimary,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium
+                )
+                if (state.previewTwoPoint) {
                     Surface(
-                        onClick = { selectedCategory = cat },
+                        onClick = onTogglePaintMode,
                         shape = CircleShape,
-                        color = if (selected) AccentSky.copy(alpha = 0.22f) else Color.Transparent,
-                        border = if (selected) BorderStroke(1.dp, AccentSky.copy(alpha = 0.6f)) else null
+                        color = if (state.paintDragMode) AccentAmber.copy(alpha = 0.28f) else Color(0x22FFFFFF),
+                        border = BorderStroke(1.dp, if (state.paintDragMode) AccentAmber else GlassBorder)
+                    ) {
+                        Text(
+                            text = if (state.paintDragMode) "Drag ON" else "Tap A→B",
+                            color = if (state.paintDragMode) AccentAmber else AccentSky,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+                IconButton(onClick = onCancelTool, modifier = Modifier.size(20.dp)) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Cancel tool", tint = AccentCoral, modifier = Modifier.size(14.dp))
+                }
+            }
+        }
+    } else if (state.previewMode == 2 && state.previewTwoPoint) {
+        Surface(
+            shape = CircleShape,
+            color = GlassBgElevated,
+            border = BorderStroke(1.dp, AccentSky.copy(alpha = 0.75f)),
+            shadowElevation = 14.dp
+        ) {
+            Row(
+                modifier = Modifier.padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(Icons.Rounded.Place, contentDescription = null, tint = AccentSky, modifier = Modifier.size(16.dp))
+                Column {
+                    Text(
+                        text = state.previewLabel.ifEmpty { "Point A Selected" },
+                        color = TextPrimary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "Pan freely • Tap Point B to direct",
+                        color = AccentSky,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+                IconButton(onClick = onClear, modifier = Modifier.size(26.dp)) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Clear Point A", tint = TextMuted, modifier = Modifier.size(16.dp))
+                }
+            }
+        }
+    } else {
+        val costText = if (state.previewCost >= 0) "£${nf.format(state.previewCost)}" else ""
+        Surface(
+            shape = CircleShape,
+            color = GlassBgElevated,
+            border = BorderStroke(1.dp, if (state.previewValid) AccentEmerald.copy(alpha = 0.75f) else AccentCoral.copy(alpha = 0.65f)),
+            shadowElevation = 14.dp
+        ) {
+            Row(
+                modifier = Modifier.padding(start = 12.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Column {
+                    Text(
+                        text = state.previewLabel.ifEmpty { "Preview" },
+                        color = TextPrimary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = when {
+                            !state.previewValid -> "Blocked / Invalid terrain"
+                            costText.isNotEmpty() -> if (state.previewTwoPoint) "Est. $costText • Tap to adjust B" else "Est. $costText"
+                            else -> "Ready to build"
+                        },
+                        color = if (!state.previewValid) AccentCoral else AccentEmerald,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+
+                if (state.previewCanRotate) {
+                    Surface(
+                        onClick = onRotate,
+                        shape = CircleShape,
+                        color = Color(0x24FFFFFF),
+                        border = BorderStroke(1.dp, AccentSky.copy(alpha = 0.6f))
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Icon(
-                                imageVector = cat.icon,
-                                contentDescription = null,
-                                tint = if (selected) AccentSky else TextMuted,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Text(
-                                text = cat.label,
-                                color = if (selected) TextPrimary else TextMuted,
-                                fontSize = 12.sp,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-                            )
+                            Icon(Icons.AutoMirrored.Rounded.RotateRight, contentDescription = "Rotate", tint = AccentSky, modifier = Modifier.size(15.dp))
+                            Text("Rotate", color = TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                         }
                     }
+                }
+
+                Button(
+                    onClick = onConfirm,
+                    enabled = state.previewValid,
+                    shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = AccentEmerald,
+                        disabledContainerColor = Color(0x33EF4444)
+                    ),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                ) {
+                    Icon(
+                        imageVector = if (state.previewValid) Icons.Rounded.Check else Icons.Rounded.Block,
+                        contentDescription = null,
+                        tint = if (state.previewValid) Color(0xFF022C22) else AccentCoral,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = when {
+                            !state.previewValid -> "Blocked"
+                            costText.isNotEmpty() -> "Build $costText"
+                            else -> "Build"
+                        },
+                        color = if (state.previewValid) Color(0xFF022C22) else AccentCoral,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                }
+
+                IconButton(onClick = onClear, modifier = Modifier.size(26.dp)) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Clear preview", tint = TextMuted, modifier = Modifier.size(16.dp))
                 }
             }
         }
@@ -660,140 +1842,78 @@ private fun InGameBottomDock(
 }
 
 @Composable
-private fun DockActionChip(
+private fun ModernManageMenuSheet(
+    onOpenFleet: (Int) -> Unit,
+    onOpenTowns: () -> Unit,
+    onOpenIndustries: () -> Unit,
+    onOpenFinances: () -> Unit,
+    onSave: () -> Unit,
+    onLoad: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = GlassBgElevated,
+        border = BorderStroke(1.dp, GlassBorder),
+        shadowElevation = 16.dp,
+        modifier = Modifier.width(236.dp)
+    ) {
+        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("Manage & Game", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                IconButton(onClick = onDismiss, modifier = Modifier.size(22.dp)) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Close", tint = TextMuted, modifier = Modifier.size(14.dp))
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                ManageMenuTile("Trains", Icons.Rounded.Train, AccentSky, Modifier.weight(1f)) { onOpenFleet(0) }
+                ManageMenuTile("Road Veh", Icons.Rounded.LocalShipping, AccentAmber, Modifier.weight(1f)) { onOpenFleet(1) }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                ManageMenuTile("Ships", Icons.Rounded.DirectionsBoat, AccentSky, Modifier.weight(1f)) { onOpenFleet(2) }
+                ManageMenuTile("Planes", Icons.Rounded.Flight, AccentSky, Modifier.weight(1f)) { onOpenFleet(3) }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                ManageMenuTile("Stations", Icons.Rounded.Apartment, AccentEmerald, Modifier.weight(1f)) { onOpenFleet(4) }
+                ManageMenuTile("Finances", Icons.Rounded.AccountBalance, AccentEmerald, Modifier.weight(1f)) { onOpenFinances() }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                ManageMenuTile("Towns", Icons.Rounded.LocationCity, AccentSky, Modifier.weight(1f)) { onOpenTowns() }
+                ManageMenuTile("Industries", Icons.Rounded.Factory, AccentAmber, Modifier.weight(1f)) { onOpenIndustries() }
+            }
+            HorizontalDivider(color = GlassBorder)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                ManageMenuTile("Save", Icons.Rounded.Save, AccentEmerald, Modifier.weight(1f)) { onSave() }
+                ManageMenuTile("Load", Icons.Rounded.FolderOpen, AccentSky, Modifier.weight(1f)) { onLoad() }
+                ManageMenuTile("Options", Icons.Rounded.Settings, TextPrimary, Modifier.weight(1f)) { onOpenSettings() }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ManageMenuTile(
     label: String,
     icon: ImageVector,
     tint: Color,
-    selected: Boolean = false,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
     Surface(
         onClick = onClick,
-        shape = RoundedCornerShape(14.dp),
-        color = if (selected) tint.copy(alpha = 0.25f) else Color(0x1EFFFFFF),
-        border = BorderStroke(1.dp, if (selected) tint else Color(0x1EFFFFFF))
+        shape = RoundedCornerShape(10.dp),
+        color = Color(0x1EFFFFFF),
+        border = BorderStroke(1.dp, Color(0x1EFFFFFF)),
+        modifier = modifier
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
-            Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(18.dp))
-            Text(label, color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-        }
-    }
-}
-
-@Composable
-private fun ConstructionSubToolbar(
-    barType: BuildBarType,
-    onSelectTool: (Int) -> Unit,
-    onClose: () -> Unit
-) {
-    var activeWidget by remember(barType) { mutableIntStateOf(-1) }
-    var removeMode by remember(barType) { mutableStateOf(false) }
-
-    val tools = remember(barType) {
-        when (barType) {
-            BuildBarType.RAIL -> listOf(
-                BuildToolItem("Autorail", Icons.Rounded.Timeline, 5, AccentSky),         // WID_RAT_AUTORAIL
-                BuildToolItem("Station", Icons.Rounded.Train, 9, AccentEmerald),        // WID_RAT_BUILD_STATION
-                BuildToolItem("Depot", Icons.Rounded.Warehouse, 7, AccentSky),          // WID_RAT_BUILD_DEPOT
-                BuildToolItem("Signals", Icons.Rounded.Traffic, 10, AccentAmber),       // WID_RAT_BUILD_SIGNALS
-                BuildToolItem("Bridge", Icons.Rounded.Architecture, 11, AccentSky),     // WID_RAT_BUILD_BRIDGE
-                BuildToolItem("Tunnel", Icons.Rounded.Subway, 12, AccentSky),           // WID_RAT_BUILD_TUNNEL
-                BuildToolItem("Waypoint", Icons.Rounded.Flag, 8, AccentSky),            // WID_RAT_BUILD_WAYPOINT
-                BuildToolItem("Remove", Icons.Rounded.LayersClear, 13, AccentAmber),    // WID_RAT_REMOVE
-                BuildToolItem("Demolish", Icons.Rounded.DeleteForever, 6, AccentCoral)  // WID_RAT_DEMOLISH
-            )
-            BuildBarType.ROAD, BuildBarType.TRAM -> listOf(
-                BuildToolItem("Autoroad", Icons.Rounded.AddRoad, 3, AccentAmber),       // WID_ROT_AUTOROAD
-                BuildToolItem("Bus Stop", Icons.Rounded.DirectionsBus, 7, AccentEmerald),// WID_ROT_BUS_STATION
-                BuildToolItem("Truck Bay", Icons.Rounded.LocalShipping, 8, AccentEmerald),// WID_ROT_TRUCK_STATION
-                BuildToolItem("Depot", Icons.Rounded.Warehouse, 5, AccentAmber),        // WID_ROT_DEPOT
-                BuildToolItem("Bridge", Icons.Rounded.Architecture, 10, AccentSky),     // WID_ROT_BUILD_BRIDGE
-                BuildToolItem("Tunnel", Icons.Rounded.Subway, 11, AccentSky),           // WID_ROT_BUILD_TUNNEL
-                BuildToolItem("One-Way", Icons.Rounded.ArrowForward, 9, AccentAmber),   // WID_ROT_ONE_WAY
-                BuildToolItem("Remove", Icons.Rounded.LayersClear, 12, AccentAmber),    // WID_ROT_REMOVE
-                BuildToolItem("Demolish", Icons.Rounded.DeleteForever, 4, AccentCoral)  // WID_ROT_DEMOLISH
-            )
-            BuildBarType.DOCK -> listOf(
-                BuildToolItem("Dock", Icons.Rounded.DirectionsBoat, 4, AccentEmerald),  // WID_DT_STATION
-                BuildToolItem("Depot", Icons.Rounded.Warehouse, 3, AccentSky),          // WID_DT_DEPOT
-                BuildToolItem("Canal", Icons.Rounded.Water, 0, AccentSky),              // WID_DT_CANAL
-                BuildToolItem("Lock", Icons.Rounded.WaterfallChart, 1, AccentSky),      // WID_DT_LOCK
-                BuildToolItem("Buoy", Icons.Rounded.Anchor, 5, AccentSky),              // WID_DT_BUOY
-                BuildToolItem("Aqueduct", Icons.Rounded.Architecture, 7, AccentSky),    // WID_DT_BUILD_AQUEDUCT
-                BuildToolItem("Demolish", Icons.Rounded.DeleteForever, 2, AccentCoral)  // WID_DT_DEMOLISH
-            )
-            BuildBarType.AIRPORT -> listOf(
-                BuildToolItem("Airport", Icons.Rounded.FlightTakeoff, 0, AccentEmerald),// WID_AT_AIRPORT
-                BuildToolItem("Demolish", Icons.Rounded.DeleteForever, 1, AccentCoral)  // WID_AT_DEMOLISH
-            )
-            BuildBarType.TERRAFORM -> listOf(
-                BuildToolItem("Lower", Icons.Rounded.ArrowDownward, 1, AccentEmerald),  // WID_TT_LOWER_LAND
-                BuildToolItem("Raise", Icons.Rounded.ArrowUpward, 2, AccentEmerald),    // WID_TT_RAISE_LAND
-                BuildToolItem("Level", Icons.Rounded.DragHandle, 3, AccentEmerald),     // WID_TT_LEVEL_LAND
-                BuildToolItem("Trees", Icons.Rounded.Park, 6, AccentEmerald),           // WID_TT_PLANT_TREES
-                BuildToolItem("Sign", Icons.Rounded.EditLocationAlt, 7, AccentSky),     // WID_TT_PLACE_SIGN
-                BuildToolItem("Buy Land", Icons.Rounded.Sell, 5, AccentAmber),          // WID_TT_BUY_LAND
-                BuildToolItem("Demolish", Icons.Rounded.DeleteForever, 4, AccentCoral)  // WID_TT_DEMOLISH
-            )
-        }
-    }
-
-    Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = GlassBgElevated,
-        border = BorderStroke(1.dp, barType.accent.copy(alpha = 0.5f)),
-        shadowElevation = 12.dp
-    ) {
-        Row(
-            modifier = Modifier
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 10.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = barType.label.uppercase(),
-                color = barType.accent,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.ExtraBold,
-                letterSpacing = 0.8.sp,
-                modifier = Modifier.padding(horizontal = 4.dp)
-            )
-
-            tools.forEach { tool ->
-                val isRemoveBtn = (barType == BuildBarType.RAIL && tool.widgetId == 13) ||
-                    ((barType == BuildBarType.ROAD || barType == BuildBarType.TRAM) && tool.widgetId == 12)
-                val selected = if (isRemoveBtn) removeMode else activeWidget == tool.widgetId
-
-                Surface(
-                    onClick = {
-                        if (isRemoveBtn) {
-                            removeMode = !removeMode
-                        } else {
-                            activeWidget = tool.widgetId
-                        }
-                        onSelectTool(tool.widgetId)
-                    },
-                    shape = RoundedCornerShape(12.dp),
-                    color = if (selected) tool.tint.copy(alpha = 0.28f) else Color(0x16FFFFFF),
-                    border = BorderStroke(1.dp, if (selected) tool.tint else Color(0x18FFFFFF))
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        Icon(tool.icon, contentDescription = null, tint = tool.tint, modifier = Modifier.size(16.dp))
-                        Text(tool.label, color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                }
-            }
-
-            HudIconPill(icon = Icons.Rounded.Close, active = false, activeColor = AccentCoral, onClick = onClose)
+            Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(14.dp))
+            Text(label, color = TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
@@ -981,6 +2101,363 @@ private fun SettingsToggleChip(
     }
 }
 
+private data class GrfPreset(
+    val title: String,
+    val subtitle: String,
+    val tags: List<String>,
+    val keywords: List<String>,
+    val accent: Color
+)
+
+@Composable
+private fun ModernOnlineContentSheet(
+    state: HudState,
+    onSearch: (String) -> List<String>,
+    onToggleItem: (Int) -> Unit,
+    onDownloadSelected: () -> Unit,
+    onInstallPreset: (List<String>) -> Unit,
+    onClassicBrowse: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    var activeTab by remember { mutableIntStateOf(0) } // 0 = Presets, 1 = Custom Search
+    var query by remember { mutableStateOf("") }
+    var showKeyboard by remember { mutableStateOf(true) }
+
+    val presets = remember {
+        listOf(
+            GrfPreset(
+                title = "UK Realism Pack",
+                subtitle = "Authentic British rail & road vehicles with detailed sprites",
+                tags = listOf("Timberwolf UK Trains", "Timberwolf UK Roads", "eGRVTS"),
+                keywords = listOf("Timberwolf's UK Trains", "Timberwolf's UK Road", "eGRVTS"),
+                accent = AccentSky
+            ),
+            GrfPreset(
+                title = "Deep Economy (FIRS + NRT)",
+                subtitle = "Multi-stage industry chains, industrial stations & 64 road/tram types",
+                tags = listOf("FIRS", "ISR Stations", "U&RaTT", "Mop's RV"),
+                keywords = listOf("FIRS Industry", "Industrial Stations Renewal", "U&RaTT", "Mop Expanded Road"),
+                accent = AccentEmerald
+            ),
+            GrfPreset(
+                title = "Modern 32bpp & Iron Horse",
+                subtitle = "Diverse rail eras, 32bpp trains & enhanced modern terrain",
+                tags = listOf("Iron Horse", "2cc Trains", "OpenGFX2 TG"),
+                keywords = listOf("Iron Horse", "2cc TrainsInNML", "OpenGFX2"),
+                accent = AccentAmber
+            ),
+            GrfPreset(
+                title = "Japan Set Overhaul",
+                subtitle = "Complete Japanese themed trains, tracks, buildings & landscape",
+                tags = listOf("Japan Set 3", "JP+ Buildings", "JP+ Tracks"),
+                keywords = listOf("Japan Set3: Trains", "JP+ Buildings", "JP+ Tracks", "Japan Set3: Landscape"),
+                accent = AccentCoral
+            ),
+            GrfPreset(
+                title = "Classic & Early Era",
+                subtitle = "Horse carts & steam trucks (1800-2075) with universal 32bpp trains",
+                tags = listOf("eGRVTS", "2cc Trains", "ISR"),
+                keywords = listOf("eGRVTS", "2cc TrainsInNML", "Industrial Stations Renewal"),
+                accent = AccentSky
+            )
+        )
+    }
+
+    val results = remember(query, state.contentCount, state.selectedContentCount, state.contentDownloading, activeTab) {
+        if (activeTab == 1 && state.contentCount > 0) onSearch(query) else emptyList()
+    }
+
+    Surface(
+        shape = RoundedCornerShape(24.dp),
+        color = GlassBgElevated,
+        border = BorderStroke(1.dp, GlassBorder),
+        shadowElevation = 20.dp,
+        modifier = Modifier
+            .fillMaxWidth(0.92f)
+            .fillMaxHeight(0.92f)
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            // Header + Tabs + Close
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column {
+                    Text("ONLINE CONTENT", color = TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.sp)
+                    Text(
+                        text = when {
+                            state.contentDownloading -> "Downloading packages..."
+                            state.contentCount == 0 -> "Connecting to BaNaNaS..."
+                            else -> "${state.contentCount} packages available"
+                        },
+                        color = if (state.contentDownloading) AccentAmber else TextMuted,
+                        fontSize = 11.sp
+                    )
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    TabPill("Presets", activeTab == 0, AccentEmerald) { activeTab = 0 }
+                    TabPill("Custom Search", activeTab == 1, AccentSky) { activeTab = 1 }
+                    HudIconPill(icon = Icons.Rounded.Close, active = false, activeColor = AccentCoral, onClick = onDismiss)
+                }
+            }
+
+            if (activeTab == 0) {
+                // Curated Presets List
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    presets.forEach { preset ->
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = Color(0x16FFFFFF),
+                            border = BorderStroke(1.dp, preset.accent.copy(alpha = 0.4f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(preset.title, color = TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                                    Text(preset.subtitle, color = TextMuted, fontSize = 11.sp)
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                                        preset.tags.forEach { tag ->
+                                            Surface(shape = RoundedCornerShape(8.dp), color = preset.accent.copy(alpha = 0.18f)) {
+                                                Text(tag, color = preset.accent, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp))
+                                            }
+                                        }
+                                    }
+                                }
+                                Button(
+                                    onClick = { onInstallPreset(preset.keywords) },
+                                    enabled = state.contentCount > 0 && !state.contentDownloading,
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = AccentEmerald),
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
+                                ) {
+                                    Icon(Icons.Rounded.Download, contentDescription = null, tint = Color(0xFF022C22), modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Install", color = Color(0xFF022C22), fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                // Custom Search with Built-in Keyboard
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = Color(0x22FFFFFF),
+                        border = BorderStroke(1.dp, AccentSky.copy(alpha = 0.5f)),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Rounded.Search, contentDescription = null, tint = AccentSky, modifier = Modifier.size(18.dp))
+                            Text(
+                                text = if (query.isEmpty()) "Tap keys below to search GRFs (e.g. FIRS, Iron Horse)..." else query,
+                                color = if (query.isEmpty()) TextMuted else TextPrimary,
+                                fontSize = 13.sp,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (query.isNotEmpty()) {
+                                Icon(
+                                    Icons.Rounded.Clear,
+                                    contentDescription = "Clear",
+                                    tint = TextMuted,
+                                    modifier = Modifier.size(18.dp).clickable { query = "" }
+                                )
+                            }
+                        }
+                    }
+
+                    HudIconPill(
+                        icon = Icons.Rounded.Keyboard,
+                        active = showKeyboard,
+                        activeColor = AccentSky,
+                        onClick = { showKeyboard = !showKeyboard }
+                    )
+                }
+
+                // Matching packages list
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    results.forEach { packed ->
+                        val parts = packed.split("|", limit = 6)
+                        if (parts.size == 6) {
+                            val id = parts[0].toIntOrNull() ?: 0
+                            val itemState = parts[2].toIntOrNull() ?: 0 // 0=Unselected, 1=Selected, 2=Autoselected, 3=AlreadyHere
+                            val sizeBytes = parts[3].toLongOrNull() ?: 0L
+                            val name = parts[4]
+                            val version = parts[5]
+                            val sizeLabel = if (sizeBytes >= 1_048_576) "${sizeBytes / 1_048_576} MB" else "${(sizeBytes / 1024).coerceAtLeast(1)} KB"
+
+                            Surface(
+                                onClick = { if (itemState != 3) onToggleItem(id) },
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (itemState == 1 || itemState == 2) AccentSky.copy(alpha = 0.18f) else Color(0x14FFFFFF),
+                                border = BorderStroke(1.dp, if (itemState == 1 || itemState == 2) AccentSky else Color(0x1AFFFFFF)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(name, color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                        Text("v$version • $sizeLabel", color = TextMuted, fontSize = 11.sp)
+                                    }
+                                    val badgeText = when (itemState) {
+                                        3 -> "Installed"
+                                        1, 2 -> "Selected"
+                                        else -> "Select"
+                                    }
+                                    val badgeColor = when (itemState) {
+                                        3 -> AccentEmerald
+                                        1, 2 -> AccentSky
+                                        else -> TextMuted
+                                    }
+                                    Text(badgeText, color = badgeColor, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Built-in Compact QWERTY Keyboard
+                if (showKeyboard) {
+                    BuiltInTouchKeyboard(
+                        onChar = { ch -> query += ch },
+                        onBackspace = { if (query.isNotEmpty()) query = query.dropLast(1) },
+                        onClear = { query = "" }
+                    )
+                }
+            }
+
+            // Footer Bar
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TextButton(onClick = onClassicBrowse) {
+                    Text("Classic Browser", color = TextMuted, fontSize = 12.sp)
+                }
+                if (state.selectedContentCount > 0) {
+                    Button(
+                        onClick = onDownloadSelected,
+                        enabled = !state.contentDownloading,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = AccentEmerald),
+                        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 9.dp)
+                    ) {
+                        Text("Download (${state.selectedContentCount})", color = Color(0xFF022C22), fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TabPill(label: String, selected: Boolean, accent: Color, onClick: () -> Unit) {
+    Surface(
+        onClick = onClick,
+        shape = CircleShape,
+        color = if (selected) accent.copy(alpha = 0.24f) else Color(0x16FFFFFF),
+        border = BorderStroke(1.dp, if (selected) accent else Color(0x22FFFFFF))
+    ) {
+        Text(
+            text = label,
+            color = if (selected) TextPrimary else TextMuted,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+        )
+    }
+}
+
+@Composable
+private fun BuiltInTouchKeyboard(
+    onChar: (String) -> Unit,
+    onBackspace: () -> Unit,
+    onClear: () -> Unit
+) {
+    val rows = remember {
+        listOf(
+            listOf("Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P"),
+            listOf("A", "S", "D", "F", "G", "H", "J", "K", "L", "2", "3"),
+            listOf("Z", "X", "C", "V", "B", "N", "M", "-", "SPACE", "DEL", "CLR")
+        )
+    }
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = Color(0xAA0B1120),
+        border = BorderStroke(1.dp, GlassBorder)
+    ) {
+        Column(modifier = Modifier.padding(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            rows.forEach { row ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    row.forEach { key ->
+                        val weight = if (key == "SPACE") 1.8f else 1f
+                        Surface(
+                            onClick = {
+                                when (key) {
+                                    "SPACE" -> onChar(" ")
+                                    "DEL" -> onBackspace()
+                                    "CLR" -> onClear()
+                                    else -> onChar(key.lowercase())
+                                }
+                            },
+                            shape = RoundedCornerShape(8.dp),
+                            color = when (key) {
+                                "DEL", "CLR" -> AccentCoral.copy(alpha = 0.22f)
+                                "SPACE" -> AccentSky.copy(alpha = 0.2f)
+                                else -> Color(0x24FFFFFF)
+                            },
+                            modifier = Modifier.weight(weight).height(32.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = if (key == "SPACE") "Space" else key,
+                                    color = TextPrimary,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun ModernWorldGenSheet(
     onGenerate: (climate: Int, mapLog2: Int, terrain: Int, towns: Int, industries: Int) -> Unit,
@@ -1139,5 +2616,2169 @@ private fun ModernSurveyCard(onChoice: (Boolean) -> Unit) {
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ModernErrorBanner(
+    summary: String,
+    detailed: String,
+    extra: String,
+    isCritical: Boolean,
+    hasLocation: Boolean,
+    onLocate: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val accent = if (isCritical) AccentCoral else AccentAmber
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = Color(0xF01E1B2E),
+        border = BorderStroke(1.5.dp, accent.copy(alpha = 0.7f)),
+        shadowElevation = 14.dp,
+        modifier = Modifier
+            .widthIn(min = 300.dp, max = 520.dp)
+            .padding(horizontal = 16.dp)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Icon(
+                imageVector = if (isCritical) Icons.Rounded.Error else Icons.Rounded.Warning,
+                contentDescription = null,
+                tint = accent,
+                modifier = Modifier.size(24.dp)
+            )
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(summary.ifBlank { "Notice" }, color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                if (detailed.isNotBlank()) {
+                    Text(detailed, color = TextMuted, fontSize = 12.sp, lineHeight = 16.sp)
+                }
+                if (extra.isNotBlank()) {
+                    Text(extra, color = accent, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                }
+            }
+            if (hasLocation) {
+                OutlinedButton(
+                    onClick = onLocate,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, AccentSky.copy(alpha = 0.6f)),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                ) {
+                    Text("Locate", color = AccentSky, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+            IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
+                Icon(Icons.Rounded.Close, contentDescription = "Dismiss", tint = TextPrimary, modifier = Modifier.size(18.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun ModernQueryDialog(
+    caption: String,
+    message: String,
+    onNo: () -> Unit,
+    onYes: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(22.dp),
+        color = GlassBgElevated,
+        border = BorderStroke(1.dp, GlassBorder),
+        shadowElevation = 20.dp,
+        modifier = Modifier.widthIn(min = 320.dp, max = 440.dp)
+    ) {
+        Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Icon(Icons.Rounded.HelpOutline, contentDescription = null, tint = AccentAmber, modifier = Modifier.size(24.dp))
+                Text(caption.ifBlank { "Confirm" }, color = TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+            }
+            if (message.isNotBlank()) {
+                Text(message, color = TextMuted, fontSize = 13.sp, lineHeight = 18.sp)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(
+                    onClick = onNo,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, GlassBorder),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Cancel", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                }
+                Button(
+                    onClick = onYes,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = AccentEmerald),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Confirm", color = Color(0xFF022C22), fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ModernTextInputDialog(
+    caption: String,
+    initialText: String,
+    maxLen: Int,
+    onCancel: () -> Unit,
+    onConfirm: (String) -> Unit
+) {
+    var text by remember(initialText, caption) { mutableStateOf(initialText) }
+    Surface(
+        shape = RoundedCornerShape(22.dp),
+        color = GlassBgElevated,
+        border = BorderStroke(1.dp, GlassBorder),
+        shadowElevation = 20.dp,
+        modifier = Modifier
+            .widthIn(min = 420.dp, max = 620.dp)
+            .padding(12.dp)
+    ) {
+        Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(caption.ifBlank { "Enter Text" }, color = TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                IconButton(onClick = onCancel, modifier = Modifier.size(30.dp)) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Cancel", tint = TextMuted, modifier = Modifier.size(18.dp))
+                }
+            }
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = Color(0xFF090F1D),
+                border = BorderStroke(1.dp, AccentSky.copy(alpha = 0.6f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = text.ifEmpty { "Tap keys below..." },
+                        color = if (text.isEmpty()) TextMuted else TextPrimary,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (text.isNotEmpty()) {
+                        Icon(
+                            Icons.Rounded.Clear,
+                            contentDescription = "Clear",
+                            tint = TextMuted,
+                            modifier = Modifier.size(18.dp).clickable { text = "" }
+                        )
+                    }
+                }
+            }
+            BuiltInTouchKeyboard(
+                onChar = { ch -> if (text.length < maxLen) text += ch },
+                onBackspace = { if (text.isNotEmpty()) text = text.dropLast(1) },
+                onClear = { text = "" }
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(
+                    onClick = onCancel,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, GlassBorder),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Cancel", color = TextMuted, fontSize = 13.sp)
+                }
+                Button(
+                    onClick = { onConfirm(text) },
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = AccentEmerald),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("OK", color = Color(0xFF022C22), fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ModernSaveLoadSheet(
+    isSave: Boolean,
+    onGetSaveGames: () -> List<String>,
+    onLoad: (Int) -> Unit,
+    onSave: (String) -> Unit,
+    onDelete: (Int) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var refreshKey by remember { mutableIntStateOf(0) }
+    val saves = remember(refreshKey, isSave) { onGetSaveGames() }
+    var saveName by remember { mutableStateOf("MySave") }
+    var showKeyboard by remember { mutableStateOf(false) }
+
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = GlassBgElevated,
+        border = BorderStroke(1.dp, GlassBorder),
+        shadowElevation = 20.dp,
+        modifier = Modifier
+            .width(344.dp)
+            .fillMaxHeight()
+            .padding(4.dp)
+    ) {
+        Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(
+                        if (isSave) Icons.Rounded.Save else Icons.Rounded.FolderOpen,
+                        contentDescription = null,
+                        tint = AccentSky,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Text(
+                        if (isSave) "Save Game" else "Load Game",
+                        color = TextPrimary,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Close", tint = TextMuted)
+                }
+            }
+
+            if (isSave) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Surface(
+                        onClick = { showKeyboard = !showKeyboard },
+                        shape = RoundedCornerShape(12.dp),
+                        color = Color(0xFF090F1D),
+                        border = BorderStroke(1.dp, if (showKeyboard) AccentSky else GlassBorder),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(saveName.ifEmpty { "Tap to type name..." }, color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            Icon(Icons.Rounded.Keyboard, contentDescription = null, tint = AccentSky, modifier = Modifier.size(16.dp))
+                        }
+                    }
+                    Button(
+                        onClick = { if (saveName.isNotBlank()) onSave(saveName) },
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = AccentEmerald)
+                    ) {
+                        Text("Save", color = Color(0xFF022C22), fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+                if (showKeyboard) {
+                    BuiltInTouchKeyboard(
+                        onChar = { ch -> if (saveName.length < 40) saveName += ch },
+                        onBackspace = { if (saveName.isNotEmpty()) saveName = saveName.dropLast(1) },
+                        onClear = { saveName = "" }
+                    )
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if (saves.isEmpty()) {
+                    Text("No saved games found.", color = TextMuted, fontSize = 13.sp, modifier = Modifier.padding(16.dp))
+                } else {
+                    saves.forEach { row ->
+                        val parts = row.split("\t")
+                        val idx = parts.getOrNull(0)?.toIntOrNull() ?: return@forEach
+                        val title = parts.getOrNull(1) ?: "Save"
+                        Surface(
+                            onClick = {
+                                if (isSave) {
+                                    saveName = title.removeSuffix(".sav")
+                                } else {
+                                    onLoad(idx)
+                                }
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            color = Color(0x22FFFFFF),
+                            border = BorderStroke(1.dp, Color(0x22FFFFFF)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(title, color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Text(if (isSave) "Select" else "Load", color = AccentSky, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    IconButton(
+                                        onClick = {
+                                            onDelete(idx)
+                                            refreshKey++
+                                        },
+                                        modifier = Modifier.size(28.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete", tint = AccentCoral, modifier = Modifier.size(16.dp))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ModernFinancesSheet(
+    onGetFinances: () -> List<String>,
+    onLoanAction: (Boolean) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var refreshTick by remember { mutableIntStateOf(0) }
+    val data = remember(refreshTick) { onGetFinances() }
+    val fmt = remember { NumberFormat.getIntegerInstance(Locale.US) }
+    fun fmtMoney(idx: Int): String {
+        val v = data.getOrNull(idx)?.toLongOrNull() ?: 0L
+        return if (v < 0) "-£${fmt.format(-v)}" else "£${fmt.format(v)}"
+    }
+
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = GlassBgElevated,
+        border = BorderStroke(1.dp, GlassBorder),
+        shadowElevation = 20.dp,
+        modifier = Modifier.width(344.dp).fillMaxHeight().padding(4.dp)
+    ) {
+        Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Rounded.AccountBalance, contentDescription = null, tint = AccentEmerald, modifier = Modifier.size(22.dp))
+                    Text("${data.getOrNull(0) ?: "Company"} Finances", color = TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                }
+                IconButton(onClick = onDismiss, modifier = Modifier.size(30.dp)) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Close", tint = TextMuted)
+                }
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                FinanceStatCard("Bank Balance", fmtMoney(1), AccentEmerald, Modifier.weight(1f))
+                FinanceStatCard("Current Loan", "${fmtMoney(2)} / ${fmtMoney(3)}", AccentAmber, Modifier.weight(1f))
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                FinanceRow("Trains Net", fmtMoney(5))
+                FinanceRow("Road Vehicles Net", fmtMoney(6))
+                FinanceRow("Ships Net", fmtMoney(7))
+                FinanceRow("Aircraft Net", fmtMoney(8))
+                FinanceRow("Construction & Interest", fmtMoney(9))
+                HorizontalDivider(color = GlassBorder, modifier = Modifier.padding(vertical = 4.dp))
+                FinanceRow("Total Year Profit", fmtMoney(10), bold = true)
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(
+                    onClick = {
+                        onLoanAction(false)
+                        refreshTick++
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, AccentEmerald.copy(alpha = 0.6f)),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Repay £10k", color = AccentEmerald, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                }
+                Button(
+                    onClick = {
+                        onLoanAction(true)
+                        refreshTick++
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = AccentAmber),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Borrow £10k", color = Color(0xFF271700), fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FinanceStatCard(label: String, value: String, accent: Color, modifier: Modifier = Modifier) {
+    Surface(shape = RoundedCornerShape(14.dp), color = Color(0x22FFFFFF), border = BorderStroke(1.dp, GlassBorder), modifier = modifier) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(label, color = TextMuted, fontSize = 11.sp)
+            Text(value, color = accent, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+        }
+    }
+}
+
+@Composable
+private fun FinanceRow(label: String, value: String, bold: Boolean = false) {
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Text(label, color = if (bold) TextPrimary else TextMuted, fontSize = 12.sp, fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal)
+        Text(value, color = TextPrimary, fontSize = 12.sp, fontWeight = if (bold) FontWeight.Bold else FontWeight.SemiBold)
+    }
+}
+
+@Composable
+private fun ModernDirectorySheet(
+    isIndustry: Boolean,
+    onGetTowns: () -> List<String>,
+    onGetIndustries: () -> List<String>,
+    onJumpToTile: (Int) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val rows = remember(isIndustry) { if (isIndustry) onGetIndustries() else onGetTowns() }
+    var search by remember { mutableStateOf("") }
+    var showKeyboard by remember { mutableStateOf(false) }
+
+    val filtered = remember(rows, search) {
+        if (search.isBlank()) rows else rows.filter { it.contains(search, ignoreCase = true) }
+    }
+
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = GlassBgElevated,
+        border = BorderStroke(1.dp, GlassBorder),
+        shadowElevation = 20.dp,
+        modifier = Modifier.width(344.dp).fillMaxHeight().padding(4.dp)
+    ) {
+        Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(
+                        if (isIndustry) Icons.Rounded.Factory else Icons.Rounded.LocationCity,
+                        contentDescription = null,
+                        tint = if (isIndustry) AccentAmber else AccentSky,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Text(if (isIndustry) "Industries (${rows.size})" else "Towns (${rows.size})", color = TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                }
+                IconButton(onClick = onDismiss, modifier = Modifier.size(30.dp)) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Close", tint = TextMuted)
+                }
+            }
+
+            Surface(
+                onClick = { showKeyboard = !showKeyboard },
+                shape = RoundedCornerShape(12.dp),
+                color = Color(0xFF090F1D),
+                border = BorderStroke(1.dp, if (showKeyboard) AccentSky else GlassBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text(search.ifEmpty { "Tap to filter by name..." }, color = if (search.isEmpty()) TextMuted else TextPrimary, fontSize = 13.sp)
+                    Icon(Icons.Rounded.Search, contentDescription = null, tint = AccentSky, modifier = Modifier.size(16.dp))
+                }
+            }
+            if (showKeyboard) {
+                BuiltInTouchKeyboard(
+                    onChar = { ch -> search += ch },
+                    onBackspace = { if (search.isNotEmpty()) search = search.dropLast(1) },
+                    onClear = { search = "" }
+                )
+            }
+
+            Column(modifier = Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                filtered.take(100).forEach { row ->
+                    val parts = row.split("\t")
+                    val name = parts.getOrNull(1) ?: ""
+                    val sub = if (isIndustry) "Tap to locate" else "Pop: ${parts.getOrNull(2) ?: "0"}"
+                    val tile = (if (isIndustry) parts.getOrNull(2) else parts.getOrNull(3))?.toIntOrNull() ?: -1
+                    Surface(
+                        onClick = { if (tile >= 0) onJumpToTile(tile) },
+                        shape = RoundedCornerShape(12.dp),
+                        color = Color(0x22FFFFFF),
+                        border = BorderStroke(1.dp, Color(0x22FFFFFF)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text(name, color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                            Text(sub, color = AccentSky, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ModernFleetSheet(
+    initialTab: Int,
+    onGetFleet: (Int) -> List<String>,
+    onJumpToTile: (Int) -> Unit,
+    onOpenClassicEntity: (Int, Int) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var selectedTab by remember(initialTab) { mutableIntStateOf(initialTab) }
+    val items = remember(selectedTab) { onGetFleet(selectedTab) }
+    val tabLabels = listOf("Trains", "Road", "Ships", "Planes", "Stations")
+
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = GlassBgElevated,
+        border = BorderStroke(1.dp, GlassBorder),
+        shadowElevation = 20.dp,
+        modifier = Modifier.width(356.dp).fillMaxHeight().padding(4.dp)
+    ) {
+        Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("Fleet & Stations (${items.size})", color = TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                IconButton(onClick = onDismiss, modifier = Modifier.size(30.dp)) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Close", tint = TextMuted)
+                }
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                tabLabels.forEachIndexed { idx, label ->
+                    val active = selectedTab == idx
+                    Surface(
+                        onClick = { selectedTab = idx },
+                        shape = CircleShape,
+                        color = if (active) AccentSky.copy(alpha = 0.22f) else Color(0x18FFFFFF),
+                        border = BorderStroke(1.dp, if (active) AccentSky else GlassBorder)
+                    ) {
+                        Text(label, color = if (active) AccentSky else TextMuted, fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
+                    }
+                }
+            }
+
+            Column(modifier = Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (items.isEmpty()) {
+                    Text("No ${tabLabels[selectedTab].lowercase()} yet.", color = TextMuted, fontSize = 13.sp, modifier = Modifier.padding(16.dp))
+                } else {
+                    items.forEach { row ->
+                        val parts = row.split("\t")
+                        val id = parts.getOrNull(0)?.toIntOrNull() ?: return@forEach
+                        val name = parts.getOrNull(1) ?: ""
+                        val status = parts.getOrNull(2) ?: ""
+                        val profit = parts.getOrNull(3)?.toLongOrNull() ?: 0L
+                        val tile = parts.getOrNull(4)?.toIntOrNull() ?: -1
+                        Surface(
+                            onClick = { if (tile >= 0) onJumpToTile(tile) },
+                            shape = RoundedCornerShape(12.dp),
+                            color = Color(0x22FFFFFF),
+                            border = BorderStroke(1.dp, Color(0x22FFFFFF)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(name, color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                    Text(if (selectedTab == 4) "Tap to locate" else "$status • Profit: £$profit", color = TextMuted, fontSize = 11.sp)
+                                }
+                                OutlinedButton(
+                                    onClick = { onOpenClassicEntity(selectedTab, id) },
+                                    shape = RoundedCornerShape(8.dp),
+                                    border = BorderStroke(1.dp, AccentSky.copy(alpha = 0.5f)),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                ) {
+                                    Text("Manage", color = AccentSky, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ModernNewGRFSheet(
+    onGetNewGRFs: () -> List<String>,
+    onToggleNewGRF: (Int) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var refreshKey by remember { mutableIntStateOf(0) }
+    val grfs = remember(refreshKey) { onGetNewGRFs() }
+
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = GlassBgElevated,
+        border = BorderStroke(1.dp, GlassBorder),
+        shadowElevation = 20.dp,
+        modifier = Modifier.width(344.dp).fillMaxHeight().padding(4.dp)
+    ) {
+        Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Rounded.Extension, contentDescription = null, tint = AccentEmerald, modifier = Modifier.size(22.dp))
+                    Text("NewGRF Mods (${grfs.size})", color = TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                }
+                IconButton(onClick = onDismiss, modifier = Modifier.size(30.dp)) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Close", tint = TextMuted)
+                }
+            }
+
+            Text("Tap any downloaded NewGRF to enable or disable it for new games.", color = TextMuted, fontSize = 12.sp)
+
+            Column(modifier = Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (grfs.isEmpty()) {
+                    Text("No NewGRFs found. Download presets in Online Content!", color = TextMuted, fontSize = 13.sp, modifier = Modifier.padding(16.dp))
+                } else {
+                    grfs.forEach { row ->
+                        val parts = row.split("\t")
+                        val idx = parts.getOrNull(0)?.toIntOrNull() ?: return@forEach
+                        val name = parts.getOrNull(1) ?: ""
+                        val active = parts.getOrNull(2) == "1"
+                        Surface(
+                            onClick = {
+                                onToggleNewGRF(idx)
+                                refreshKey++
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (active) AccentEmerald.copy(alpha = 0.18f) else Color(0x22FFFFFF),
+                            border = BorderStroke(1.dp, if (active) AccentEmerald else Color(0x22FFFFFF)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Text(name, color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                                Text(if (active) "Active" else "Off", color = if (active) AccentEmerald else TextMuted, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ModernStationConfigBar(
+    packedState: Int,
+    onGetState: () -> IntArray?,
+    onClickWidget: (Int) -> Unit,
+    onClose: () -> Unit
+) {
+    var expanded by remember { mutableStateOf(true) }
+    var tick by remember { mutableIntStateOf(0) }
+    val st = remember(packedState, tick) { onGetState() ?: intArrayOf(0, 1, 3, 0, 0) }
+    val hasPacked = (packedState and 0x1FE) != 0
+    val dirY = if (hasPacked) (packedState and 1) != 0 else st.getOrElse(0) { 0 } == 1
+    val tracks = if (hasPacked) ((packedState shr 1) and 0x7).coerceIn(1, 7) else st.getOrElse(1) { 1 }.coerceIn(1, 7)
+    val length = if (hasPacked) ((packedState shr 4) and 0x7).coerceIn(1, 7) else st.getOrElse(2) { 3 }.coerceIn(1, 7)
+    val dragDrop = if (hasPacked) ((packedState shr 7) and 1) != 0 else st.getOrElse(3) { 0 } == 1
+    val coverage = if (hasPacked) ((packedState shr 8) and 1) != 0 else st.getOrElse(4) { 0 } == 1
+
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = GlassBgElevated,
+        border = BorderStroke(1.dp, AccentEmerald.copy(alpha = 0.45f)),
+        shadowElevation = 12.dp,
+        modifier = Modifier.width(if (expanded) 308.dp else 212.dp)
+    ) {
+        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f).clickable { expanded = !expanded }
+                ) {
+                    Icon(Icons.Rounded.Train, contentDescription = null, tint = AccentEmerald, modifier = Modifier.size(16.dp))
+                    Text("Rail Station", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                    Surface(
+                        shape = CircleShape,
+                        color = AccentEmerald.copy(alpha = 0.16f)
+                    ) {
+                        Text(
+                            text = if (dragDrop) "Custom" else "${tracks}×${length} ${if (dirY) "\\" else "/"}",
+                            color = AccentEmerald,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = { expanded = !expanded }, modifier = Modifier.size(24.dp)) {
+                        Icon(
+                            imageVector = if (expanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = if (expanded) "Collapse" else "Expand",
+                            tint = TextMuted,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                    IconButton(onClick = onClose, modifier = Modifier.size(24.dp)) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Close", tint = TextMuted, modifier = Modifier.size(15.dp))
+                    }
+                }
+            }
+
+            if (expanded) {
+                // Row 1: Orientation, Preset vs Custom A->B, Catchment Zone
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    ConfigChip("/", !dirY) { onClickWidget(0); tick++ }
+                    ConfigChip("\\", dirY) { onClickWidget(1); tick++ }
+                    Spacer(Modifier.weight(1f))
+                    ConfigChip("Preset", !dragDrop) {
+                        if (dragDrop) {
+                            onClickWidget(16)
+                            tick++
+                        }
+                    }
+                    ConfigChip("A→B", dragDrop) {
+                        if (!dragDrop) {
+                            onClickWidget(16)
+                            tick++
+                        }
+                    }
+                    ConfigChip("Area", coverage) { onClickWidget(if (coverage) 17 else 18); tick++ }
+                }
+
+                // Row 2: Tracks & Length Steppers (1..7 without clipping)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    StationDimensionStepper(
+                        label = "TRACKS",
+                        value = tracks,
+                        dimmed = dragDrop,
+                        onDecrement = {
+                            onClickWidget(1 + (tracks - 1).coerceIn(1, 7))
+                            tick++
+                        },
+                        onIncrement = {
+                            onClickWidget(1 + (tracks + 1).coerceIn(1, 7))
+                            tick++
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                    StationDimensionStepper(
+                        label = "LENGTH",
+                        value = length,
+                        dimmed = dragDrop,
+                        onDecrement = {
+                            onClickWidget(8 + (length - 1).coerceIn(1, 7))
+                            tick++
+                        },
+                        onIncrement = {
+                            onClickWidget(8 + (length + 1).coerceIn(1, 7))
+                            tick++
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                // Row 3: 1-Tap Quick Size Presets
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    listOf(1 to 2, 1 to 3, 2 to 4, 2 to 5, 4 to 6).forEach { (t, l) ->
+                        val active = !dragDrop && tracks == t && length == l
+                        Surface(
+                            onClick = {
+                                onClickWidget(1 + t)
+                                onClickWidget(8 + l)
+                                tick++
+                            },
+                            shape = RoundedCornerShape(8.dp),
+                            color = if (active) AccentEmerald.copy(alpha = 0.25f) else Color(0x18FFFFFF),
+                            border = BorderStroke(1.dp, if (active) AccentEmerald else Color(0x22FFFFFF)),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 5.dp)) {
+                                Text(
+                                    text = "${t}×${l}",
+                                    color = if (active) AccentEmerald else TextPrimary,
+                                    fontSize = 11.sp,
+                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StationDimensionStepper(
+    label: String,
+    value: Int,
+    dimmed: Boolean,
+    onDecrement: () -> Unit,
+    onIncrement: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = Color(0x1AFFFFFF),
+        border = BorderStroke(1.dp, if (dimmed) Color(0x18FFFFFF) else GlassBorder),
+        modifier = modifier
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = label,
+                color = TextMuted,
+                fontSize = 9.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1
+            )
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Surface(
+                    onClick = onDecrement,
+                    shape = CircleShape,
+                    color = Color(0x28FFFFFF),
+                    modifier = Modifier.size(24.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text("−", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+                Text(
+                    text = "$value",
+                    color = if (dimmed) TextMuted else AccentSky,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    modifier = Modifier.width(16.dp),
+                    textAlign = TextAlign.Center
+                )
+                Surface(
+                    onClick = onIncrement,
+                    shape = CircleShape,
+                    color = Color(0x28FFFFFF),
+                    modifier = Modifier.size(24.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text("+", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ModernSignalConfigBar(
+    onGetState: () -> IntArray?,
+    onClickWidget: (Int) -> Unit,
+    onClose: () -> Unit
+) {
+    var tick by remember { mutableIntStateOf(0) }
+    val st = remember(tick) { onGetState() ?: intArrayOf(4, 0, 4) }
+    val sigType = st.getOrElse(0) { 4 }
+    val convert = st.getOrElse(1) { 0 } == 1
+    val density = st.getOrElse(2) { 4 }
+    val labels = listOf("Block", "Entry", "Exit", "Combo", "Path", "1-Way")
+
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = GlassBgElevated,
+        border = BorderStroke(1.dp, AccentAmber.copy(alpha = 0.45f)),
+        shadowElevation = 12.dp,
+        modifier = Modifier.width(292.dp)
+    ) {
+        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Icon(Icons.Rounded.Traffic, contentDescription = null, tint = AccentAmber, modifier = Modifier.size(16.dp))
+                    Text("Signal Setup", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                }
+                IconButton(onClick = onClose, modifier = Modifier.size(24.dp)) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Close", tint = TextMuted, modifier = Modifier.size(16.dp))
+                }
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    (0..2).forEach { idx ->
+                        ConfigChip(labels[idx], sigType == idx) { onClickWidget(7 + idx); tick++ }
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    (3..5).forEach { idx ->
+                        ConfigChip(labels[idx], sigType == idx) { onClickWidget(7 + idx); tick++ }
+                    }
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                ConfigChip("Convert", convert) { onClickWidget(13); tick++ }
+                Spacer(Modifier.weight(1f))
+                Text("Gap $density", color = TextMuted, fontSize = 11.sp)
+                ConfigChip("-", false) { onClickWidget(15); tick++ }
+                ConfigChip("+", false) { onClickWidget(16); tick++ }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ConfigChip(label: String, selected: Boolean, onClick: () -> Unit) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(8.dp),
+        color = if (selected) AccentSky.copy(alpha = 0.25f) else Color(0x22FFFFFF),
+        border = BorderStroke(1.dp, if (selected) AccentSky else Color(0x22FFFFFF))
+    ) {
+        Text(
+            text = label,
+            color = if (selected) AccentSky else TextPrimary,
+            fontSize = 11.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            maxLines = 1,
+            softWrap = false,
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+        )
+    }
+}
+
+@Composable
+private fun ModernStationViewSheet(
+    stationId: Int,
+    onGetInfo: (Int) -> List<String>,
+    onRename: (Int, String) -> Unit,
+    onJumpToTile: (Int) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var refresh by remember { mutableIntStateOf(0) }
+    val info = remember(stationId, refresh) { onGetInfo(stationId) }
+    val name = info.getOrElse(0) { "Station" }
+    val waiting = info.getOrElse(1) { "No cargo waiting" }
+    val tile = info.getOrElse(2) { "-1" }.toIntOrNull() ?: -1
+    var renaming by remember { mutableStateOf(false) }
+    var newName by remember(name) { mutableStateOf(name) }
+
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = GlassBgElevated,
+        border = BorderStroke(1.dp, GlassBorder),
+        shadowElevation = 20.dp,
+        modifier = Modifier.width(336.dp).heightIn(max = 360.dp).padding(4.dp)
+    ) {
+        Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Rounded.Apartment, contentDescription = null, tint = AccentSky, modifier = Modifier.size(22.dp))
+                    Text(name, color = TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                }
+                IconButton(onClick = onDismiss, modifier = Modifier.size(30.dp)) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Close", tint = TextMuted)
+                }
+            }
+            Surface(shape = RoundedCornerShape(12.dp), color = Color(0x22FFFFFF), border = BorderStroke(1.dp, GlassBorder), modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("Waiting Cargo", color = TextMuted, fontSize = 11.sp)
+                    Text(waiting, color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                }
+            }
+            if (renaming) {
+                Surface(shape = RoundedCornerShape(10.dp), color = Color(0xFF090F1D), border = BorderStroke(1.dp, AccentSky), modifier = Modifier.fillMaxWidth()) {
+                    Text(newName, color = TextPrimary, fontSize = 14.sp, modifier = Modifier.padding(10.dp))
+                }
+                BuiltInTouchKeyboard(
+                    onChar = { newName += it },
+                    onBackspace = { if (newName.isNotEmpty()) newName = newName.dropLast(1) },
+                    onClear = { newName = "" }
+                )
+                Button(
+                    onClick = {
+                        if (newName.isNotBlank()) onRename(stationId, newName)
+                        renaming = false
+                        refresh++
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = AccentEmerald),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Save Name", color = Color(0xFF022C22), fontWeight = FontWeight.Bold)
+                }
+            } else {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(onClick = { renaming = true }, shape = RoundedCornerShape(12.dp), border = BorderStroke(1.dp, GlassBorder), modifier = Modifier.weight(1f)) {
+                        Text("Rename", color = TextPrimary, fontSize = 13.sp)
+                    }
+                    Button(
+                        onClick = { if (tile >= 0) onJumpToTile(tile) },
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = AccentSky),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Locate", color = Color(0xFF082F49), fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ModernTownViewSheet(
+    townId: Int,
+    onGetInfo: (Int) -> List<String>,
+    onTownAction: (Int, Int) -> Unit,
+    onJumpToTile: (Int) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val info = remember(townId) { onGetInfo(townId) }
+    val name = info.getOrElse(0) { "Town" }
+    val pop = info.getOrElse(1) { "0" }
+    val houses = info.getOrElse(2) { "0" }
+    val tile = info.getOrElse(3) { "-1" }.toIntOrNull() ?: -1
+
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = GlassBgElevated,
+        border = BorderStroke(1.dp, GlassBorder),
+        shadowElevation = 20.dp,
+        modifier = Modifier.width(336.dp).heightIn(max = 360.dp).padding(4.dp)
+    ) {
+        Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Rounded.LocationCity, contentDescription = null, tint = AccentSky, modifier = Modifier.size(22.dp))
+                    Text(name, color = TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                }
+                IconButton(onClick = onDismiss, modifier = Modifier.size(30.dp)) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Close", tint = TextMuted)
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                FinanceStatCard("Population", pop, AccentSky, Modifier.weight(1f))
+                FinanceStatCard("Houses", houses, AccentEmerald, Modifier.weight(1f))
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(onClick = { onTownAction(townId, 0) }, shape = RoundedCornerShape(12.dp), border = BorderStroke(1.dp, GlassBorder), modifier = Modifier.weight(1f)) {
+                    Text("Small Ad", color = TextPrimary, fontSize = 12.sp)
+                }
+                OutlinedButton(onClick = { onTownAction(townId, 5) }, shape = RoundedCornerShape(12.dp), border = BorderStroke(1.dp, GlassBorder), modifier = Modifier.weight(1f)) {
+                    Text("Fund Bldgs", color = AccentAmber, fontSize = 12.sp)
+                }
+                Button(
+                    onClick = { if (tile >= 0) onJumpToTile(tile) },
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = AccentSky),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Locate", color = Color(0xFF082F49), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ModernIndustryViewSheet(
+    industryId: Int,
+    onGetInfo: (Int) -> List<String>,
+    onJumpToTile: (Int) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val info = remember(industryId) { onGetInfo(industryId) }
+    val name = info.getOrElse(0) { "Industry" }
+    val prod = info.getOrElse(1) { "No cargo produced" }
+    val tile = info.getOrElse(2) { "-1" }.toIntOrNull() ?: -1
+
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = GlassBgElevated,
+        border = BorderStroke(1.dp, GlassBorder),
+        shadowElevation = 20.dp,
+        modifier = Modifier.width(336.dp).heightIn(max = 360.dp).padding(4.dp)
+    ) {
+        Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Rounded.Factory, contentDescription = null, tint = AccentAmber, modifier = Modifier.size(22.dp))
+                    Text(name, color = TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                }
+                IconButton(onClick = onDismiss, modifier = Modifier.size(30.dp)) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Close", tint = TextMuted)
+                }
+            }
+            Surface(shape = RoundedCornerShape(12.dp), color = Color(0x22FFFFFF), border = BorderStroke(1.dp, GlassBorder), modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("Last Month Production", color = TextMuted, fontSize = 11.sp)
+                    Text(prod, color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                }
+            }
+            Button(
+                onClick = { if (tile >= 0) onJumpToTile(tile) },
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = AccentAmber),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Locate on Map", color = Color(0xFF271700), fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ModernDepotSheet(
+    depotTile: Int,
+    depotTypeRaw: Int,
+    onGetVehicles: (Int, Int) -> List<String>,
+    onGetEngines: (Int) -> List<String>,
+    onBuy: (Int, Int) -> Unit,
+    onSell: (Int) -> Unit,
+    onStartStop: (Int) -> Unit,
+    onOpenVehicle: (Int) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val vType = depotTypeRaw and 0x3
+    val openBuyInitially = (depotTypeRaw and 8) != 0
+    var tab by remember(depotTile, depotTypeRaw) { mutableIntStateOf(if (openBuyInitially) 1 else 0) }
+    var refresh by remember { mutableIntStateOf(0) }
+    val vehicles = remember(depotTile, vType, refresh) { onGetVehicles(depotTile, vType) }
+    val engines = remember(vType) { onGetEngines(vType) }
+    val typeName = listOf("Train", "Road Vehicle", "Ship", "Aircraft").getOrElse(vType) { "Vehicle" }
+
+    Surface(
+        shape = RoundedCornerShape(24.dp),
+        color = GlassBgElevated,
+        border = BorderStroke(1.dp, GlassBorder),
+        shadowElevation = 20.dp,
+        modifier = Modifier.widthIn(min = 420.dp, max = 640.dp).heightIn(max = 500.dp).padding(12.dp)
+    ) {
+        Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("$typeName Depot", color = TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                IconButton(onClick = onDismiss, modifier = Modifier.size(30.dp)) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Close", tint = TextMuted)
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ConfigChip("In Depot (${vehicles.size})", tab == 0) { tab = 0; refresh++ }
+                ConfigChip("+ Buy $typeName (${engines.size})", tab == 1) { tab = 1 }
+            }
+            Column(modifier = Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (tab == 0) {
+                    if (vehicles.isEmpty()) {
+                        Text("No vehicles in depot. Tap '+ Buy $typeName' to purchase one!", color = TextMuted, fontSize = 13.sp, modifier = Modifier.padding(16.dp))
+                    } else {
+                        vehicles.forEach { row ->
+                            val p = row.split("\t")
+                            val vid = p.getOrNull(0)?.toIntOrNull() ?: return@forEach
+                            val name = p.getOrNull(1) ?: ""
+                            val st = p.getOrNull(2) ?: ""
+                            Surface(shape = RoundedCornerShape(12.dp), color = Color(0x22FFFFFF), border = BorderStroke(1.dp, GlassBorder), modifier = Modifier.fillMaxWidth()) {
+                                Row(modifier = Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(name, color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                        Text(st, color = TextMuted, fontSize = 11.sp)
+                                    }
+                                    ConfigChip(if (st == "Stopped") "Start" else "Stop", st == "Stopped") { onStartStop(vid); refresh++ }
+                                    ConfigChip("Orders", false) { onOpenVehicle(vid) }
+                                    ConfigChip("Sell", false) { onSell(vid); refresh++ }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    engines.forEach { row ->
+                        val p = row.split("\t")
+                        val eid = p.getOrNull(0)?.toIntOrNull() ?: return@forEach
+                        val name = p.getOrNull(1) ?: ""
+                        val cost = p.getOrNull(2)?.toLongOrNull() ?: 0L
+                        val speed = p.getOrNull(3) ?: "0"
+                        val isWagon = p.getOrNull(4) == "1"
+                        Surface(shape = RoundedCornerShape(12.dp), color = Color(0x22FFFFFF), border = BorderStroke(1.dp, GlassBorder), modifier = Modifier.fillMaxWidth()) {
+                            Row(modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(name, color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                    Text(if (isWagon) "Wagon • £$cost" else "Max $speed km/h • £$cost", color = TextMuted, fontSize = 11.sp)
+                                }
+                                Button(
+                                    onClick = { onBuy(depotTile, eid); tab = 0; refresh++ },
+                                    shape = RoundedCornerShape(10.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = AccentEmerald),
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                                ) {
+                                    Text("Buy", color = Color(0xFF022C22), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ModernVehicleSheet(
+    vehicleId: Int,
+    initialTab: Int,
+    onGetDetails: (Int) -> List<String>,
+    onAction: (Int, Int) -> Unit,
+    onGetStations: () -> List<String>,
+    onAddOrder: (Int, Int) -> Unit,
+    onDeleteOrder: (Int, Int) -> Unit,
+    onStartOrderMapPick: () -> Unit,
+    onModifyOrder: (Int, Int, Int, Int) -> Unit,
+    onGetRefitOptions: (Int) -> List<String>,
+    onRefit: (Int, Int, Int) -> Unit,
+    onJumpToTile: (Int) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var refresh by remember { mutableIntStateOf(0) }
+    var tab by remember(vehicleId, initialTab) {
+        mutableIntStateOf(if (initialTab == 2) 1 else if (initialTab == 3) 2 else 0)
+    } // 0=Orders, 1=Refit, 2=Stats
+    val rows = remember(vehicleId, refresh) { onGetDetails(vehicleId) }
+    val header = rows.firstOrNull()?.split("\t") ?: listOf("Vehicle", "Stopped", "0", "-1", "0", "0", "", "")
+    val name = header.getOrElse(0) { "Vehicle" }
+    val status = header.getOrElse(1) { "Stopped" }
+    val profit = header.getOrElse(2) { "0" }
+    val tile = header.getOrElse(3) { "-1" }.toIntOrNull() ?: -1
+    val vType = header.getOrElse(4) { "0" }.toIntOrNull() ?: 0
+    val inDepot = header.getOrElse(5) { "0" } == "1"
+    val cargoSummary = header.getOrElse(6) { "" }
+    val statsStr = header.getOrElse(7) { "" }
+    val orders = rows.drop(1)
+
+    var pickingStation by remember { mutableStateOf(false) }
+    val stations = remember(pickingStation) { if (pickingStation) onGetStations() else emptyList() }
+    val refitOptions = remember(vehicleId, tab, refresh) { if (tab == 1) onGetRefitOptions(vehicleId) else emptyList() }
+
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = GlassBgElevated,
+        border = BorderStroke(1.dp, AccentSky.copy(alpha = 0.45f)),
+        shadowElevation = 20.dp,
+        modifier = Modifier.width(356.dp).fillMaxHeight().padding(4.dp)
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(name, color = TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("$status • Profit: £$profit", color = if (status == "Running") AccentEmerald else AccentAmber, fontSize = 11.sp)
+                }
+                IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Close", tint = TextMuted)
+                }
+            }
+
+            // Quick Actions
+            Row(horizontalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                ConfigChip(if (status == "Stopped") "▶ Start" else "⏸ Stop", status == "Stopped") { onAction(vehicleId, 0); refresh++ }
+                ConfigChip("Depot", false) { onAction(vehicleId, 1); refresh++ }
+                ConfigChip("Locate", false) { if (tile >= 0) onJumpToTile(tile) }
+                ConfigChip("Clone", false) { onAction(vehicleId, 2); refresh++ }
+                if (vType == 0 || vType == 1) {
+                    ConfigChip("Flip", false) { onAction(vehicleId, 3); refresh++ }
+                }
+            }
+
+            // Tabs
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                ConfigChip("Orders (${orders.size})", tab == 0) { tab = 0; pickingStation = false }
+                ConfigChip("Refit", tab == 1) { tab = 1; pickingStation = false }
+                ConfigChip("Stats", tab == 2) { tab = 2; pickingStation = false }
+            }
+
+            Column(modifier = Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                when (tab) {
+                    0 -> {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                            Surface(
+                                onClick = onStartOrderMapPick,
+                                shape = RoundedCornerShape(10.dp),
+                                color = AccentEmerald.copy(alpha = 0.22f),
+                                border = BorderStroke(1.dp, AccentEmerald.copy(alpha = 0.65f)),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Row(modifier = Modifier.padding(vertical = 7.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Rounded.AddLocationAlt, contentDescription = null, tint = AccentEmerald, modifier = Modifier.size(14.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Tap on Map", color = AccentEmerald, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                            Surface(
+                                onClick = { pickingStation = !pickingStation },
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (pickingStation) AccentSky.copy(alpha = 0.25f) else Color(0x20FFFFFF),
+                                border = BorderStroke(1.dp, if (pickingStation) AccentSky else GlassBorder),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Row(modifier = Modifier.padding(vertical = 7.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.AutoMirrored.Rounded.List, contentDescription = null, tint = AccentSky, modifier = Modifier.size(14.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(if (pickingStation) "Back" else "From List", color = TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
+
+                        if (pickingStation) {
+                            if (stations.isEmpty()) {
+                                Text("No stations built yet.", color = TextMuted, fontSize = 12.sp, modifier = Modifier.padding(10.dp))
+                            } else {
+                                stations.forEach { srow ->
+                                    val sp = srow.split("\t")
+                                    val sid = sp.getOrNull(0)?.toIntOrNull() ?: return@forEach
+                                    val sname = sp.getOrNull(1) ?: ""
+                                    Surface(
+                                        onClick = { onAddOrder(vehicleId, sid); pickingStation = false; refresh++ },
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = Color(0x22FFFFFF),
+                                        border = BorderStroke(1.dp, GlassBorder),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(sname, color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(9.dp))
+                                    }
+                                }
+                            }
+                        } else if (orders.isEmpty()) {
+                            Text("No orders assigned yet. Tap 'Tap on Map' to pick stations directly on the world!", color = TextMuted, fontSize = 12.sp, modifier = Modifier.padding(8.dp))
+                        } else {
+                            orders.forEach { orow ->
+                                val op = orow.split("\t")
+                                val idx = op.getOrNull(0)?.toIntOrNull() ?: return@forEach
+                                val desc = op.getOrNull(1) ?: ""
+                                val loadT = op.getOrNull(2)?.toIntOrNull() ?: 0
+                                val unloadT = op.getOrNull(3)?.toIntOrNull() ?: 0
+                                val nonStop = op.getOrNull(4)?.toIntOrNull() ?: 0
+
+                                Surface(shape = RoundedCornerShape(10.dp), color = Color(0x22FFFFFF), border = BorderStroke(1.dp, GlassBorder), modifier = Modifier.fillMaxWidth()) {
+                                    Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                        Row(horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                                            Text("${idx + 1}. $desc", color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                                            IconButton(onClick = { onDeleteOrder(vehicleId, idx); refresh++ }, modifier = Modifier.size(22.dp)) {
+                                                Icon(Icons.Rounded.DeleteOutline, contentDescription = "Remove", tint = AccentCoral, modifier = Modifier.size(15.dp))
+                                            }
+                                        }
+                                        Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                            val isFull = loadT == 2 || loadT == 3
+                                            ConfigChip(if (isFull) "Full Load" else "Any Load", isFull) {
+                                                onModifyOrder(vehicleId, idx, 0, if (isFull) 0 else 2)
+                                                refresh++
+                                            }
+                                            val isForceUnload = unloadT == 1 || unloadT == 2
+                                            ConfigChip(if (unloadT == 2) "Transfer" else if (unloadT == 1) "Unload" else "Normal", isForceUnload) {
+                                                val nxt = when (unloadT) {
+                                                    0 -> 1
+                                                    1 -> 2
+                                                    else -> 0
+                                                }
+                                                onModifyOrder(vehicleId, idx, 1, nxt)
+                                                refresh++
+                                            }
+                                            if (vType == 0 || vType == 1) {
+                                                ConfigChip("Non-Stop", nonStop != 0) {
+                                                    onModifyOrder(vehicleId, idx, 2, if (nonStop == 0) 1 else 0)
+                                                    refresh++
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    1 -> {
+                        if (!inDepot) {
+                            Text("Tip: Send vehicle to a Depot before refitting cargo.", color = AccentAmber, fontSize = 11.sp, modifier = Modifier.padding(bottom = 4.dp))
+                        }
+                        if (refitOptions.isEmpty()) {
+                            Text("No cargo refit options available.", color = TextMuted, fontSize = 12.sp, modifier = Modifier.padding(10.dp))
+                        } else {
+                            refitOptions.forEach { rrow ->
+                                val rp = rrow.split("\t")
+                                val cargoId = rp.getOrNull(0)?.toIntOrNull() ?: return@forEach
+                                val subId = rp.getOrNull(1)?.toIntOrNull() ?: 0
+                                val cName = rp.getOrNull(2) ?: "Cargo"
+                                val rCost = rp.getOrNull(3)?.toLongOrNull() ?: 0L
+                                val cap = rp.getOrNull(4) ?: "0"
+                                Surface(shape = RoundedCornerShape(10.dp), color = Color(0x22FFFFFF), border = BorderStroke(1.dp, GlassBorder), modifier = Modifier.fillMaxWidth()) {
+                                    Row(modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(cName, color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                            Text("Capacity $cap • £$rCost", color = TextMuted, fontSize = 11.sp)
+                                        }
+                                        Button(
+                                            onClick = { onRefit(vehicleId, cargoId, subId); refresh++ },
+                                            shape = RoundedCornerShape(8.dp),
+                                            colors = ButtonDefaults.buttonColors(containerColor = AccentEmerald),
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                        ) {
+                                            Text("Refit", color = Color(0xFF022C22), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    2 -> {
+                        Surface(shape = RoundedCornerShape(12.dp), color = Color(0x22FFFFFF), border = BorderStroke(1.dp, GlassBorder), modifier = Modifier.fillMaxWidth()) {
+                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                FinanceRow("Status", status, bold = true)
+                                FinanceRow("Cargo Load", cargoSummary.ifEmpty { "0 / 0" })
+                                FinanceRow("Performance", statsStr.ifEmpty { "-" })
+                                FinanceRow("Profit (This Year)", "£$profit", bold = true)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ModernBridgeSheet(
+    onGetBridges: () -> List<String>,
+    onBuild: (Int) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val bridges = remember { onGetBridges() }
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = GlassBgElevated,
+        border = BorderStroke(1.dp, GlassBorder),
+        shadowElevation = 20.dp,
+        modifier = Modifier.width(344.dp).fillMaxHeight().padding(4.dp)
+    ) {
+        Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("Select Bridge", color = TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                IconButton(onClick = onDismiss, modifier = Modifier.size(30.dp)) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Close", tint = TextMuted)
+                }
+            }
+            Column(modifier = Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (bridges.isEmpty()) {
+                    Text("No bridges available for this span.", color = TextMuted, fontSize = 13.sp, modifier = Modifier.padding(16.dp))
+                } else {
+                    bridges.forEach { row ->
+                        val p = row.split("\t")
+                        val bt = p.getOrNull(0)?.toIntOrNull() ?: return@forEach
+                        val name = p.getOrNull(1) ?: "Bridge"
+                        val speed = p.getOrNull(2) ?: "0"
+                        val cost = p.getOrNull(3) ?: "0"
+                        Surface(
+                            onClick = { onBuild(bt) },
+                            shape = RoundedCornerShape(12.dp),
+                            color = Color(0x22FFFFFF),
+                            border = BorderStroke(1.dp, GlassBorder),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Column {
+                                    Text(name, color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                    Text("Max $speed km/h", color = TextMuted, fontSize = 11.sp)
+                                }
+                                Text("£$cost", color = AccentEmerald, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ModernRoadStationBar(
+    packedState: Int,
+    onGetState: () -> IntArray?,
+    onClickWidget: (Int) -> Unit,
+    onClose: () -> Unit
+) {
+    var expanded by remember { mutableStateOf(true) }
+    var tick by remember { mutableIntStateOf(0) }
+    val st = remember(packedState, tick) { onGetState() ?: intArrayOf(0, 0) }
+    val packedDir = (packedState shr 9) and 0x7
+    val dir = if (packedDir < 6 && packedState != 0) packedDir else st.getOrElse(0) { 0 }.coerceIn(0, 5)
+    val coverage = if (packedState != 0) ((packedState shr 12) and 1) != 0 else st.getOrElse(1) { 0 } == 1
+    val dirs = listOf("Bay NE", "Bay SE", "Bay SW", "Bay NW", "Thru /", "Thru \\")
+
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = GlassBgElevated,
+        border = BorderStroke(1.dp, AccentAmber.copy(alpha = 0.45f)),
+        shadowElevation = 12.dp,
+        modifier = Modifier.width(if (expanded) 296.dp else 212.dp)
+    ) {
+        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f).clickable { expanded = !expanded }
+                ) {
+                    Icon(Icons.Rounded.DirectionsBus, contentDescription = null, tint = AccentAmber, modifier = Modifier.size(16.dp))
+                    Text("Road Stop", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                    Surface(shape = CircleShape, color = AccentAmber.copy(alpha = 0.16f)) {
+                        Text(dirs[dir], color = AccentAmber, fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = { expanded = !expanded }, modifier = Modifier.size(24.dp)) {
+                        Icon(
+                            imageVector = if (expanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = if (expanded) "Collapse" else "Expand",
+                            tint = TextMuted,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                    IconButton(onClick = onClose, modifier = Modifier.size(24.dp)) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Close", tint = TextMuted, modifier = Modifier.size(15.dp))
+                    }
+                }
+            }
+            if (expanded) {
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        (0..2).forEach { idx ->
+                            ConfigChip(dirs[idx], dir == idx) { onClickWidget(1 + idx); tick++ }
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        (3..5).forEach { idx ->
+                            ConfigChip(dirs[idx], dir == idx) { onClickWidget(1 + idx); tick++ }
+                        }
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Text("Catchment zone", color = TextMuted, fontSize = 11.sp)
+                    ConfigChip("Area", coverage) { onClickWidget(if (coverage) 7 else 8); tick++ }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ModernDirectionBar(
+    mode: Int,
+    selected: Int,
+    onSelect: (Int) -> Unit,
+    onClose: () -> Unit
+) {
+    val title = when (mode) {
+        1 -> "Rail Depot Dir"
+        2 -> "Road Depot Dir"
+        else -> "Ship Depot Dir"
+    }
+    val dirs = if (mode == 3) listOf("Axis /", "Axis \\") else listOf("NE", "SE", "SW", "NW")
+
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = GlassBgElevated,
+        border = BorderStroke(1.dp, AccentSky.copy(alpha = 0.45f)),
+        shadowElevation = 12.dp,
+        modifier = Modifier.width(240.dp)
+    ) {
+        Column(modifier = Modifier.padding(11.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Icon(Icons.Rounded.Warehouse, contentDescription = null, tint = AccentSky, modifier = Modifier.size(16.dp))
+                    Text(title, color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                }
+                IconButton(onClick = onClose, modifier = Modifier.size(24.dp)) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Close", tint = TextMuted, modifier = Modifier.size(16.dp))
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                dirs.forEachIndexed { idx, lbl ->
+                    ConfigChip(lbl, selected == idx) { onSelect(idx) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ModernLandInfoBanner(
+    tile: Int,
+    onGetInfo: (Int) -> List<String>,
+    onDismiss: () -> Unit
+) {
+    val info = remember(tile) { onGetInfo(tile) }
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = GlassBgElevated,
+        border = BorderStroke(1.dp, AccentSky.copy(alpha = 0.5f)),
+        shadowElevation = 12.dp,
+        modifier = Modifier.widthIn(min = 280.dp, max = 420.dp).padding(horizontal = 12.dp)
+    ) {
+        Row(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Icon(Icons.Rounded.Info, contentDescription = null, tint = AccentSky, modifier = Modifier.size(20.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(info.getOrElse(0) { "Tile" }, color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Text("${info.getOrElse(1) { "" }} • ${info.getOrElse(2) { "" }}", color = TextMuted, fontSize = 11.sp)
+            }
+            IconButton(onClick = onDismiss, modifier = Modifier.size(26.dp)) {
+                Icon(Icons.Rounded.Close, contentDescription = "Close", tint = TextMuted, modifier = Modifier.size(16.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun ModernLoadingOverlay() {
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = GlassBgElevated,
+        border = BorderStroke(1.dp, GlassBorder),
+        shadowElevation = 16.dp
+    ) {
+        Row(modifier = Modifier.padding(horizontal = 24.dp, vertical = 16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            CircularProgressIndicator(color = AccentEmerald, modifier = Modifier.size(24.dp), strokeWidth = 3.dp)
+            Text("Generating / Loading World...", color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+        }
+    }
+}
+
+@Composable
+private fun ModernAirportDrawer(
+    onGetAirports: () -> List<String>,
+    onSelectAirport: (Int, Int, Int, Int) -> Unit,
+    onClose: () -> Unit
+) {
+    var tick by remember { mutableIntStateOf(0) }
+    var rows by remember { mutableStateOf(onGetAirports()) }
+
+    LaunchedEffect(tick) {
+        rows = onGetAirports()
+        if (tick > 0) {
+            kotlinx.coroutines.delay(90)
+            rows = onGetAirports()
+        }
+    }
+
+    val meta = remember(rows) {
+        rows.lastOrNull { it.startsWith("META\t") }?.split("\t") ?: listOf("META", "0", "0")
+    }
+    val curLayout = meta.getOrElse(1) { "0" }.toIntOrNull() ?: 0
+    val coverage = (meta.getOrElse(2) { "0" }.toIntOrNull() ?: 0) == 1
+    val items = remember(rows) { rows.filterNot { it.startsWith("META\t") } }
+    var optSelected by remember { mutableStateOf<String?>(null) }
+    var optCov by remember { mutableStateOf<Boolean?>(null) }
+    val activeCov = optCov ?: coverage
+
+    var selectedLayouts = 1
+    items.forEach { row ->
+        val p = row.split("\t")
+        val key = "${p.getOrNull(0)}:${p.getOrNull(1)}"
+        val isSel = if (optSelected != null) optSelected == key else p.getOrNull(5) == "1"
+        if (isSel) selectedLayouts = p.getOrNull(4)?.toIntOrNull() ?: 1
+    }
+
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = GlassBgElevated,
+        border = BorderStroke(1.dp, AccentSky.copy(alpha = 0.45f)),
+        shadowElevation = 12.dp,
+        modifier = Modifier
+            .width(248.dp)
+            .heightIn(max = 310.dp)
+    ) {
+        Column(modifier = Modifier.padding(11.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Icon(Icons.Rounded.FlightTakeoff, contentDescription = null, tint = AccentSky, modifier = Modifier.size(16.dp))
+                    Text("Airport Selection", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                }
+                IconButton(onClick = onClose, modifier = Modifier.size(24.dp)) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Close", tint = TextMuted, modifier = Modifier.size(16.dp))
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                items.forEach { row ->
+                    val p = row.split("\t")
+                    val clsIdx = p.getOrNull(0)?.toIntOrNull() ?: return@forEach
+                    val specIdx = p.getOrNull(1)?.toIntOrNull() ?: return@forEach
+                    val name = p.getOrNull(2) ?: "Airport"
+                    val size = p.getOrNull(3) ?: ""
+                    val key = "$clsIdx:$specIdx"
+                    val selected = if (optSelected != null) optSelected == key else p.getOrNull(5) == "1"
+
+                    Surface(
+                        onClick = {
+                            optSelected = key
+                            onSelectAirport(clsIdx, specIdx, 0, -1)
+                            tick++
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (selected) AccentSky.copy(alpha = 0.24f) else Color(0x1EFFFFFF),
+                        border = BorderStroke(1.dp, if (selected) AccentSky else Color(0x18FFFFFF)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = name,
+                                color = if (selected) TextPrimary else TextPrimary.copy(alpha = 0.88f),
+                                fontSize = 12.sp,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(size, color = if (selected) AccentSky else TextMuted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (selectedLayouts > 1) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        ConfigChip("<", false) { onSelectAirport(-1, -1, -1, -1); tick++ }
+                        Text("Dir ${curLayout + 1}/$selectedLayouts", color = TextMuted, fontSize = 11.sp)
+                        ConfigChip(">", false) { onSelectAirport(-1, -1, 1, -1); tick++ }
+                    }
+                } else {
+                    Text("Catchment", color = TextMuted, fontSize = 11.sp)
+                }
+                ConfigChip("Area", activeCov) {
+                    val next = !activeCov
+                    optCov = next
+                    onSelectAirport(-1, -1, 0, if (next) 1 else 0)
+                    tick++
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ModernCompassSheet(
+    swapped: Boolean,
+    onGetInfo: () -> List<String>,
+    onPickOnMap: (Int) -> Unit,
+    onGetTowns: () -> List<String>,
+    onGetIndustries: () -> List<String>,
+    onGetFleet: (Int) -> List<String>,
+    onSetTile: (Int, Int) -> Unit,
+    onSwap: () -> Unit,
+    onClear: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    var tick by remember { mutableIntStateOf(0) }
+    var targetSlot by remember { mutableIntStateOf(1) } // 1 = Start (A), 2 = Target (B)
+    var listTab by remember { mutableIntStateOf(0) } // 0 = Towns, 1 = Industries, 2 = Stations
+    var search by remember { mutableStateOf("") }
+    var showKeyboard by remember { mutableStateOf(false) }
+
+    val info = remember(tick, swapped) { onGetInfo() }
+    val pointALabel = info.getOrElse(0) { "Tap to pick Start" }
+    val pointBLabel = info.getOrElse(1) { "Tap to pick Target" }
+
+    val rawRows = remember(listTab) {
+        when (listTab) {
+            0 -> onGetTowns()
+            1 -> onGetIndustries()
+            else -> onGetFleet(4)
+        }
+    }
+    val filtered = remember(rawRows, search) {
+        if (search.isBlank()) rawRows else rawRows.filter { it.contains(search, ignoreCase = true) }
+    }
+
+    Surface(
+        shape = RoundedCornerShape(22.dp),
+        color = GlassBgElevated,
+        border = BorderStroke(1.dp, AccentEmerald.copy(alpha = 0.5f)),
+        shadowElevation = 22.dp,
+        modifier = Modifier
+            .widthIn(min = 440.dp, max = 600.dp)
+            .heightIn(max = 510.dp)
+            .padding(12.dp)
+    ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Rounded.Explore, contentDescription = null, tint = AccentEmerald, modifier = Modifier.size(20.dp))
+                    Column {
+                        Text("Cardinal Compass", color = TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                        Text("Guides you with a clean 8-way direction arrow", color = TextMuted, fontSize = 11.sp)
+                    }
+                }
+                IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Close", tint = TextMuted)
+                }
+            }
+
+            // Endpoints A <-> B
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    onClick = { targetSlot = 1 },
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (targetSlot == 1) AccentSky.copy(alpha = 0.18f) else Color(0x1EFFFFFF),
+                    border = BorderStroke(1.dp, if (targetSlot == 1) AccentSky else GlassBorder),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text(if (!swapped) "START (A)" else "TARGET (A)", color = AccentSky, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
+                            Surface(
+                                onClick = { onPickOnMap(1) },
+                                shape = CircleShape,
+                                color = AccentSky.copy(alpha = 0.25f)
+                            ) {
+                                Text("Map", color = AccentSky, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp))
+                            }
+                        }
+                        Text(pointALabel, color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+
+                Surface(
+                    onClick = {
+                        onSwap()
+                        tick++
+                    },
+                    shape = CircleShape,
+                    color = Color(0x24FFFFFF),
+                    border = BorderStroke(1.dp, GlassBorder)
+                ) {
+                    Box(modifier = Modifier.size(34.dp), contentAlignment = Alignment.Center) {
+                        Icon(Icons.Rounded.SwapHoriz, contentDescription = "Swap A and B", tint = AccentEmerald, modifier = Modifier.size(18.dp))
+                    }
+                }
+
+                Surface(
+                    onClick = { targetSlot = 2 },
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (targetSlot == 2) AccentEmerald.copy(alpha = 0.18f) else Color(0x1EFFFFFF),
+                    border = BorderStroke(1.dp, if (targetSlot == 2) AccentEmerald else GlassBorder),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text(if (!swapped) "TARGET (B)" else "START (B)", color = AccentEmerald, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
+                            Surface(
+                                onClick = { onPickOnMap(2) },
+                                shape = CircleShape,
+                                color = AccentEmerald.copy(alpha = 0.25f)
+                            ) {
+                                Text("Map", color = AccentEmerald, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp))
+                            }
+                        }
+                        Text(pointBLabel, color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+
+            // World Quick Picker
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf("Towns", "Industries", "Stations").forEachIndexed { idx, lbl ->
+                        val active = listTab == idx
+                        Surface(
+                            onClick = { listTab = idx },
+                            shape = CircleShape,
+                            color = if (active) AccentSky.copy(alpha = 0.24f) else Color(0x18FFFFFF),
+                            border = BorderStroke(1.dp, if (active) AccentSky else GlassBorder)
+                        ) {
+                            Text(lbl, color = if (active) AccentSky else TextMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp))
+                        }
+                    }
+                }
+                Text(
+                    text = if (targetSlot == 1) "Assigning Point A" else "Assigning Point B",
+                    color = if (targetSlot == 1) AccentSky else AccentEmerald,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+
+            Surface(
+                onClick = { showKeyboard = !showKeyboard },
+                shape = RoundedCornerShape(10.dp),
+                color = Color(0xFF090F1D),
+                border = BorderStroke(1.dp, if (showKeyboard) AccentSky else GlassBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text(search.ifEmpty { "Filter ${listOf("towns", "industries", "stations")[listTab]}..." }, color = if (search.isEmpty()) TextMuted else TextPrimary, fontSize = 12.sp)
+                    Icon(Icons.Rounded.Search, contentDescription = null, tint = AccentSky, modifier = Modifier.size(15.dp))
+                }
+            }
+            if (showKeyboard) {
+                BuiltInTouchKeyboard(
+                    onChar = { ch -> search += ch },
+                    onBackspace = { if (search.isNotEmpty()) search = search.dropLast(1) },
+                    onClear = { search = "" }
+                )
+            }
+
+            Column(
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                if (filtered.isEmpty()) {
+                    Text("No entries found.", color = TextMuted, fontSize = 12.sp, modifier = Modifier.padding(10.dp))
+                } else {
+                    filtered.take(80).forEach { row ->
+                        val parts = row.split("\t")
+                        val name = parts.getOrNull(1) ?: ""
+                        val tile = when (listTab) {
+                            0 -> parts.getOrNull(3)?.toIntOrNull() ?: -1
+                            1 -> parts.getOrNull(2)?.toIntOrNull() ?: -1
+                            else -> parts.getOrNull(4)?.toIntOrNull() ?: -1
+                        }
+                        val sub = when (listTab) {
+                            0 -> "Pop ${parts.getOrNull(2) ?: "0"}"
+                            1 -> "Industry"
+                            else -> "Station"
+                        }
+                        Surface(
+                            onClick = {
+                                if (tile >= 0) {
+                                    onSetTile(targetSlot, tile)
+                                    tick++
+                                    if (targetSlot == 1) targetSlot = 2
+                                }
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            color = Color(0x1EFFFFFF),
+                            border = BorderStroke(1.dp, Color(0x1EFFFFFF)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(name, color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                                Text(sub, color = TextMuted, fontSize = 11.sp)
+                            }
+                        }
+                    }
+                }
+            }
+
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = onClear,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, AccentCoral.copy(alpha = 0.6f)),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Clear", color = AccentCoral, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+                Button(
+                    onClick = onDismiss,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = AccentEmerald),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Done", color = Color(0xFF022C22), fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ModernNewsBanner(
+    headline: String,
+    onDismiss: () -> Unit
+) {
+    LaunchedEffect(headline) {
+        kotlinx.coroutines.delay(5500)
+        onDismiss()
+    }
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = GlassBgElevated,
+        border = BorderStroke(1.dp, AccentSky.copy(alpha = 0.55f)),
+        shadowElevation = 10.dp,
+        modifier = Modifier.widthIn(min = 240.dp, max = 380.dp)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(Icons.Rounded.Newspaper, contentDescription = null, tint = AccentAmber, modifier = Modifier.size(18.dp))
+            Text(
+                text = headline.ifEmpty { "News Update" },
+                color = TextPrimary,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            IconButton(onClick = onDismiss, modifier = Modifier.size(22.dp)) {
+                Icon(Icons.Rounded.Close, contentDescription = "Dismiss", tint = TextMuted, modifier = Modifier.size(14.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun ModernSmallMapSheet(
+    onGetMinimapPixels: (Int, Int, Int) -> IntArray?,
+    onJumpToFrac: (Float, Float) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var layer by remember { mutableIntStateOf(0) } // 0=Terrain, 1=Industries, 2=Transport
+    var tick by remember { mutableIntStateOf(0) }
+    val mapW = 192
+    val mapH = 132
+
+    var raw by remember(layer) { mutableStateOf(onGetMinimapPixels(mapW, mapH, layer)) }
+    val imageBitmap = remember(raw) {
+        val px = raw
+        if (px != null && px.size >= mapW * mapH) {
+            Bitmap.createBitmap(px, 0, mapW, mapW, mapH, Bitmap.Config.ARGB_8888).asImageBitmap()
+        } else null
+    }
+    val vpX0 = raw?.getOrNull(mapW * mapH + 0)?.coerceIn(0, 1000) ?: 0
+    val vpY0 = raw?.getOrNull(mapW * mapH + 1)?.coerceIn(0, 1000) ?: 0
+    val vpX1 = raw?.getOrNull(mapW * mapH + 2)?.coerceIn(0, 1000) ?: 0
+    val vpY1 = raw?.getOrNull(mapW * mapH + 3)?.coerceIn(0, 1000) ?: 0
+
+    LaunchedEffect(layer, tick) {
+        if (tick > 0) {
+            kotlinx.coroutines.delay(140)
+            raw = onGetMinimapPixels(mapW, mapH, layer)
+        }
+    }
+
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = GlassBgElevated,
+        border = BorderStroke(1.dp, AccentSky.copy(alpha = 0.45f)),
+        shadowElevation = 20.dp,
+        modifier = Modifier
+            .width(360.dp)
+            .fillMaxHeight()
+            .padding(4.dp)
+    ) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Icon(Icons.Rounded.Map, contentDescription = null, tint = AccentSky, modifier = Modifier.size(18.dp))
+                    Text("World Radar", color = TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                }
+                IconButton(onClick = onDismiss, modifier = Modifier.size(26.dp)) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Close", tint = TextMuted, modifier = Modifier.size(16.dp))
+                }
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                ConfigChip("Terrain", layer == 0) { layer = 0 }
+                ConfigChip("Industries", layer == 1) { layer = 1 }
+                ConfigChip("Routes", layer == 2) { layer = 2 }
+                Spacer(Modifier.weight(1f))
+                ConfigChip("Sync", false) { tick++ }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = Color(0xFF0A0F1A),
+                border = BorderStroke(1.dp, GlassBorder),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+            ) {
+                if (imageBitmap != null) {
+                    Canvas(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .pointerInput(Unit) {
+                                detectTapGestures { offset ->
+                                    val nx = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                    val ny = (offset.y / size.height.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                    onJumpToFrac(nx, ny)
+                                    tick++
+                                }
+                            }
+                    ) {
+                        drawImage(
+                            image = imageBitmap,
+                            dstSize = IntSize(size.width.toInt().coerceAtLeast(1), size.height.toInt().coerceAtLeast(1))
+                        )
+                        if (vpX1 > vpX0 && vpY1 > vpY0) {
+                            val left = (vpX0 / 1000f) * size.width
+                            val top = (vpY0 / 1000f) * size.height
+                            val rw = ((vpX1 - vpX0) / 1000f) * size.width
+                            val rh = ((vpY1 - vpY0) / 1000f) * size.height
+                            drawRect(
+                                color = Color.White,
+                                topLeft = Offset(left, top),
+                                size = Size(rw.coerceAtLeast(8f), rh.coerceAtLeast(8f)),
+                                style = Stroke(width = 2.5f)
+                            )
+                        }
+                    }
+                } else {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text("Loading map...", color = TextMuted, fontSize = 12.sp)
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                MapLegendDot("Town", AccentAmber)
+                MapLegendDot("Industry", AccentCoral)
+                MapLegendDot("Station", AccentSky)
+                MapLegendDot("Rail", TextPrimary)
+                MapLegendDot("Water", Color(0xFF3B82F6))
+            }
+        }
+    }
+}
+
+@Composable
+private fun MapLegendDot(label: String, color: Color) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+        Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(color))
+        Text(label, color = TextMuted, fontSize = 10.sp)
     }
 }

@@ -338,6 +338,11 @@ static WindowDesc _town_authority_desc(
 
 static void ShowTownAuthorityWindow(uint town)
 {
+#ifdef __ANDROID__
+	extern void AndroidShowTownView(int town_id);
+	AndroidShowTownView(static_cast<int>(town));
+	return;
+#endif
 	AllocateWindowDescFront<TownAuthorityWindow>(_town_authority_desc, town);
 }
 
@@ -682,6 +687,11 @@ static WindowDesc _town_editor_view_desc(
 
 void ShowTownViewWindow(TownID town)
 {
+#ifdef __ANDROID__
+	extern void AndroidShowTownView(int town_id);
+	AndroidShowTownView(town.base());
+	return;
+#endif
 	if (_game_mode == GameMode::Editor) {
 		AllocateWindowDescFront<TownViewWindow>(_town_editor_view_desc, town);
 	} else {
@@ -1056,6 +1066,11 @@ static WindowDesc _town_directory_desc(
 
 void ShowTownDirectory()
 {
+#ifdef __ANDROID__
+	extern void AndroidOpenHudSheet(int sheet_id);
+	AndroidOpenHudSheet(7);
+	return;
+#endif
 	if (BringWindowToFrontById(WindowClass::TownDirectory, 0)) return;
 	new TownDirectoryWindow(_town_directory_desc);
 }

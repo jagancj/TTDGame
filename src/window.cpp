@@ -901,6 +901,43 @@ static void DispatchMouseWheelEvent(Window *w, NWidgetCore *nwid, int wheel)
  */
 static bool MayBeShown(const Window *w)
 {
+#ifdef __ANDROID__
+	switch (w->window_class) {
+		case WindowClass::MainToolbar:
+		case WindowClass::Statusbar:
+		case WindowClass::BuildToolbar:
+		case WindowClass::ScenarioGenerateLandscape:
+		case WindowClass::BuildSignal:
+		case WindowClass::BuildStation:
+		case WindowClass::BuildBusStation:
+		case WindowClass::BuildTruckStation:
+		case WindowClass::BuildWaypoint:
+		case WindowClass::BuildDepot:
+		case WindowClass::BuildTrees:
+		case WindowClass::BuildBridge:
+		case WindowClass::JoinStation:
+		case WindowClass::LandInfo:
+		case WindowClass::ToolTips:
+		case WindowClass::News:
+		case WindowClass::ModalProgress:
+		case WindowClass::SmallMap:
+		case WindowClass::TownAuthority:
+		case WindowClass::VehicleOrders:
+		case WindowClass::VehicleDetails:
+		case WindowClass::VehicleRefit:
+		case WindowClass::TrainList:
+		case WindowClass::RoadVehicleList:
+		case WindowClass::ShipList:
+		case WindowClass::AircraftList:
+		case WindowClass::Finances:
+		case WindowClass::TownDirectory:
+		case WindowClass::IndustryDirectory:
+		case WindowClass::StationList:
+			return false;
+		default:
+			break;
+	}
+#endif
 	/* If we're not modal, everything is okay. */
 	if (!HasModalProgress()) return true;
 
@@ -1870,7 +1907,20 @@ static Point LocalGetWindowPlacement(const WindowDesc &desc, int16_t sm_width, i
 
 /* virtual */ Point Window::OnInitialPosition([[maybe_unused]]int16_t sm_width, [[maybe_unused]]int16_t sm_height, [[maybe_unused]]int window_number)
 {
-	return LocalGetWindowPlacement(this->window_desc, sm_width, sm_height, window_number);
+	Point pt = LocalGetWindowPlacement(this->window_desc, sm_width, sm_height, window_number);
+#ifdef __ANDROID__
+	/* Center any remaining fallback C++ windows safely below the top HUD bar. */
+	if (this->window_class != WindowClass::MainWindow &&
+			this->window_class != WindowClass::MainToolbar &&
+			this->window_class != WindowClass::Statusbar &&
+			this->window_class != WindowClass::SelectGame) {
+		if (this->window_desc.default_pos != WindowPosition::Center) {
+			pt.x = std::max<int>(0, (_screen.width - sm_width) / 2);
+		}
+		pt.y = std::max<int>(pt.y, ScaleGUITrad(58));
+	}
+#endif
+	return pt;
 }
 
 /**

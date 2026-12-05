@@ -576,6 +576,13 @@ static WindowDesc _company_finances_desc(
 void ShowCompanyFinances(CompanyID company)
 {
 	if (!Company::IsValidID(company)) return;
+#ifdef __ANDROID__
+	if (company == _local_company) {
+		extern void AndroidOpenHudSheet(int sheet_id);
+		AndroidOpenHudSheet(6);
+		return;
+	}
+#endif
 	if (BringWindowToFrontById(WindowClass::Finances, company)) return;
 
 	new CompanyFinancesWindow(_company_finances_desc, company);

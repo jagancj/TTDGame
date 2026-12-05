@@ -333,6 +333,18 @@ void ShowErrorMessage(EncodedString &&summary_msg, EncodedString &&detailed_msg,
 	if (_game_mode == GameMode::Bootstrap) return;
 	if (_settings_client.gui.errmsg_duration == 0 && !is_critical) return;
 
+#ifdef __ANDROID__
+	extern void AndroidShowErrorMessage(std::string summary, std::string detailed, std::string extra, bool is_critical, int x, int y);
+	AndroidShowErrorMessage(
+		summary_msg.GetDecodedString(),
+		detailed_msg.GetDecodedString(),
+		extra_msg.GetDecodedString(),
+		is_critical,
+		x,
+		y);
+	return;
+#endif
+
 	ErrorMessageData data(std::move(summary_msg), std::move(detailed_msg), is_critical, x, y, std::move(extra_msg), company);
 
 	ErrmsgWindow *w = dynamic_cast<ErrmsgWindow *>(FindWindowById(WindowClass::ErrorMessage, 0));
@@ -359,6 +371,10 @@ void ShowErrorMessage(EncodedString &&summary_msg, EncodedString &&detailed_msg,
  */
 bool HideActiveErrorMessage()
 {
+#ifdef __ANDROID__
+	extern bool AndroidHideErrorMessage();
+	if (AndroidHideErrorMessage()) return true;
+#endif
 	ErrmsgWindow *w = dynamic_cast<ErrmsgWindow *>(FindWindowById(WindowClass::ErrorMessage, 0));
 	if (w == nullptr) return false;
 	w->Close();

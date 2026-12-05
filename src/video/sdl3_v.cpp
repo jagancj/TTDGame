@@ -562,6 +562,8 @@ bool VideoDriver_SDL_Base::PollEvent()
 		case SDL_EVENT_FINGER_DOWN: {
 			int x = static_cast<int>(ev.tfinger.x * _screen.width);
 			int y = static_cast<int>(ev.tfinger.y * _screen.height);
+			_cursor.in_window = true;
+			_cursor.UpdateCursorPosition(x, y);
 
 			TouchPoint pt;
 			pt.id = ev.tfinger.fingerID;
@@ -657,15 +659,18 @@ bool VideoDriver_SDL_Base::PollEvent()
 				float drag_threshold = 12.0f * dpi_scale;
 
 				auto get_effective_y = [&](int raw_y) {
-					if (this->touch_state.started_on_map && _thd.place_mode != HT_NONE) {
-						return std::max(0, raw_y - static_cast<int>(40.0f * dpi_scale));
-					}
 					return raw_y;
 				};
 
 				if (!this->touch_state.is_dragging && !this->touch_state.is_panning && !this->touch_state.is_list_scrolling && dist > drag_threshold) {
-					if (this->touch_state.started_on_map && _thd.place_mode == HT_NONE) {
-						/* One-finger map panning when browsing the map. */
+#ifdef __ANDROID__
+					extern bool AndroidUsePaintDragMode();
+					bool always_pan = this->touch_state.started_on_map && (_thd.place_mode == HT_NONE || !AndroidUsePaintDragMode());
+#else
+					bool always_pan = this->touch_state.started_on_map && _thd.place_mode == HT_NONE;
+#endif
+					if (always_pan) {
+						/* Always-Pan: 1-finger drag pans the map cleanly even when build tools are armed. */
 						this->touch_state.is_panning = true;
 						ViewportPan(x - pt.start_x, y - pt.start_y, x, y);
 					} else if (this->touch_state.started_on_scrollable && std::abs(y - pt.start_y) > std::abs(x - pt.start_x)) {
@@ -683,6 +688,7 @@ bool VideoDriver_SDL_Base::PollEvent()
 						int eff_y = get_effective_y(y);
 						_cursor.UpdateCursorPosition(x, eff_y);
 						HandleMouseEvents();
+						UpdateTileSelection();
 					}
 				} else if (this->touch_state.is_panning) {
 					int dx = x - this->touch_state.last_x;
@@ -709,10 +715,9 @@ bool VideoDriver_SDL_Base::PollEvent()
 					}
 				} else if (this->touch_state.is_dragging) {
 					int eff_y = get_effective_y(y);
-					if (_cursor.UpdateCursorPosition(x, eff_y)) {
-						SDL_WarpMouseInWindow(this->sdl_window, _cursor.pos.x, _cursor.pos.y);
-					}
+					_cursor.UpdateCursorPosition(x, eff_y);
 					HandleMouseEvents();
+					UpdateTileSelection();
 				}
 				this->touch_state.last_x = x;
 				this->touch_state.last_y = y;
@@ -726,6 +731,17 @@ bool VideoDriver_SDL_Base::PollEvent()
 			if (pt != nullptr) {
 				if (!this->touch_state.is_multi_touch && !this->touch_state.is_dragging && !this->touch_state.is_panning &&
 						!this->touch_state.is_list_scrolling && !this->touch_state.long_press_fired && this->touch_state.points.size() == 1) {
+#ifdef __ANDROID__
+					extern bool AndroidCompassHandleMapTap(int x, int y);
+					extern bool AndroidOrderPickHandleMapTap(int x, int y);
+					extern bool AndroidPreviewHandleMapTap(int x, int y);
+					if (this->touch_state.started_on_map && (AndroidCompassHandleMapTap(pt->start_x, pt->start_y) ||
+							AndroidOrderPickHandleMapTap(pt->start_x, pt->start_y) ||
+							AndroidPreviewHandleMapTap(pt->start_x, pt->start_y))) {
+						this->touch_state.RemovePoint(ev.tfinger.fingerID);
+						break;
+					}
+#endif
 					/* Short tap: direct Left Click at exact touch coordinate. */
 					_cursor.UpdateCursorPosition(pt->start_x, pt->start_y);
 					_input_clicked.Reset(ControlInput::Left);

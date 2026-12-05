@@ -25,7 +25,11 @@
 #include "safeguards.h"
 
 /** Default of 4MB spritecache. */
+#ifdef __ANDROID__
+uint _sprite_cache_size = 32;
+#else
 uint _sprite_cache_size = 4;
+#endif
 
 
 static std::vector<SpriteCache> _spritecache;

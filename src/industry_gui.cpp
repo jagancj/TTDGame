@@ -1229,6 +1229,11 @@ static WindowDesc _industry_view_desc(
 
 void ShowIndustryViewWindow(IndustryID industry)
 {
+#ifdef __ANDROID__
+	extern void AndroidShowIndustryView(int industry_id);
+	AndroidShowIndustryView(industry.base());
+	return;
+#endif
 	AllocateWindowDescFront<IndustryViewWindow>(_industry_view_desc, industry);
 }
 
@@ -1925,6 +1930,11 @@ static WindowDesc _industry_directory_desc(
 
 void ShowIndustryDirectory()
 {
+#ifdef __ANDROID__
+	extern void AndroidOpenHudSheet(int sheet_id);
+	AndroidOpenHudSheet(8);
+	return;
+#endif
 	AllocateWindowDescFront<IndustryDirectoryWindow>(_industry_directory_desc, 0);
 }
 

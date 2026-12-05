@@ -160,6 +160,42 @@ struct BuildAirToolbarWindow : Window {
 		VpSelectTilesWithMethod(pt.x, pt.y, select_method);
 	}
 
+#ifdef __ANDROID__
+	bool AndroidUsesTwoPointSizing() const override
+	{
+		return this->last_user_action == WID_AT_DEMOLISH;
+	}
+
+	bool AndroidCanRotatePreview() const override
+	{
+		if (this->last_user_action != WID_AT_AIRPORT || _selected_airport_index < 0) return false;
+		const AirportSpec *as = AirportClass::Get(_selected_airport_class)->GetSpec(_selected_airport_index);
+		return as != nullptr && as->layouts.size() > 1;
+	}
+
+	void AndroidRotatePreview() override
+	{
+		if (Window *wa = FindWindowById(WindowClass::BuildStation, TransportType::Air); wa != nullptr) {
+			wa->OnClick({0, 0}, WID_AP_LAYOUT_INCREASE, 1);
+		}
+	}
+
+	std::string AndroidDescribePreview(TileIndex tile_a, [[maybe_unused]] TileIndex tile_b, int64_t *out_cost, bool *out_valid) const override
+	{
+		if (out_cost != nullptr) *out_cost = -1;
+		if (out_valid != nullptr) *out_valid = true;
+		if (this->last_user_action == WID_AT_DEMOLISH) return "Demolish";
+		if (_selected_airport_index < 0 || !IsValidTile(tile_a)) return "Airport";
+		const AirportSpec *as = AirportClass::Get(_selected_airport_class)->GetSpec(_selected_airport_index);
+		if (as == nullptr) return "Airport";
+		CommandCost cc = Command<Commands::BuildAirport>::Do(CommandFlagsToDCFlags(GetCommandFlags<Commands::BuildAirport>()),
+			tile_a, as->GetIndex(), _selected_airport_layout, StationID::Invalid(), false);
+		if (out_cost != nullptr && cc.Succeeded()) *out_cost = static_cast<int64_t>(cc.GetCost());
+		if (out_valid != nullptr) *out_valid = cc.Succeeded();
+		return fmt::format("{} ({}x{})", GetString(as->name), as->size_x, as->size_y);
+	}
+#endif
+
 	Point OnInitialPosition(int16_t sm_width, [[maybe_unused]] int16_t sm_height, [[maybe_unused]] int window_number) override
 	{
 		return AlignInitialConstructionToolbar(sm_width);
@@ -464,6 +500,7 @@ public:
 		}
 	}
 
+	public:
 	void SelectOtherAirport(int airport_index)
 	{
 		_selected_airport_index = airport_index;
@@ -637,6 +674,42 @@ static void ShowBuildAirportPicker(Window *parent)
 {
 	new BuildAirportWindow(_build_airport_desc, parent);
 }
+
+#ifdef __ANDROID__
+std::vector<std::string> AndroidGetAirportList(int *out_layout, int *out_coverage)
+{
+	std::vector<std::string> rows;
+	if (out_layout) *out_layout = _selected_airport_layout;
+	if (out_coverage) *out_coverage = _settings_client.gui.station_show_coverage ? 1 : 0;
+	for (const auto &cls : AirportClass::Classes()) {
+		for (int i = 0; i < static_cast<int>(cls.GetSpecCount()); i++) {
+			const AirportSpec *as = cls.GetSpec(i);
+			if (!as->IsAvailable()) continue;
+			bool sel = (_selected_airport_class == cls.Index() && _selected_airport_index == i);
+			rows.push_back(fmt::format("{}\t{}\t{}\t{}x{}\t{}\t{}",
+				cls.Index().base(), i, GetString(as->name), as->size_x, as->size_y, as->layouts.size(), sel ? 1 : 0));
+		}
+	}
+	return rows;
+}
+
+void AndroidSelectAirport(int cls_idx, int spec_idx, int layout_step, int coverage)
+{
+	if (Window *w = FindWindowById(WindowClass::BuildStation, TransportType::Air); w != nullptr) {
+		auto *bw = static_cast<BuildAirportWindow *>(w);
+		if (cls_idx >= 0 && spec_idx >= 0) {
+			_selected_airport_class = static_cast<AirportClassID>(cls_idx);
+			bw->SelectOtherAirport(spec_idx);
+		}
+		if (layout_step != 0) {
+			w->OnClick({0, 0}, layout_step > 0 ? WID_AP_LAYOUT_INCREASE : WID_AP_LAYOUT_DECREASE, 1);
+		}
+		if (coverage >= 0) {
+			w->OnClick({0, 0}, coverage ? WID_AP_BTN_DOHILIGHT : WID_AP_BTN_DONTHILIGHT, 1);
+		}
+	}
+}
+#endif
 
 void InitializeAirportGui()
 {

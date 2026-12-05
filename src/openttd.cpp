@@ -667,8 +667,16 @@ int openttd_main(std::span<std::string_view> arguments)
 	LoadFromConfig(true);
 
 #ifdef __ANDROID__
-	/* Enable smooth viewport scrolling by default on mobile touchscreens. */
+	/* Enable mobile-friendly scrolling, slope building, and preset ghost stations. */
 	_settings_client.gui.smooth_scroll = true;
+	_settings_client.gui.station_dragdrop = false;
+	_settings_client.gui.station_numtracks = 1;
+	_settings_client.gui.station_platlength = 3;
+	_settings_client.network.participate_survey = ParticipateSurvey::No;
+	_settings_newgame.construction.build_on_slopes = true;
+	_settings_newgame.construction.autoslope = true;
+	_settings_game.construction.build_on_slopes = true;
+	_settings_game.construction.autoslope = true;
 #endif
 
 	if (resolution.width != 0) _cur_resolution = resolution;

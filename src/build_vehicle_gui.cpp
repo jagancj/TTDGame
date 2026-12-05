@@ -2051,6 +2051,11 @@ static WindowDesc _build_vehicle_desc(
 
 void ShowBuildVehicleWindow(TileIndex tile, VehicleType type)
 {
+#ifdef __ANDROID__
+	extern void AndroidShowDepot(int tile, int type, bool open_buy);
+	AndroidShowDepot(tile == INVALID_TILE ? -1 : static_cast<int>(tile.base()), static_cast<int>(type), true);
+	return;
+#endif
 	/* We want to be able to open both Available Train as Available Ships,
 	 *  so if tile == INVALID_TILE (Available XXX Window), use 'type' as unique number.
 	 *  As it always is a low value, it won't collide with any real tile

@@ -833,6 +833,13 @@ static WindowDesc _company_stations_desc(
 void ShowCompanyStations(CompanyID company)
 {
 	if (!Company::IsValidID(company)) return;
+#ifdef __ANDROID__
+	if (company == _local_company) {
+		extern void AndroidOpenHudSheet(int sheet_id);
+		AndroidOpenHudSheet(5);
+		return;
+	}
+#endif
 
 	AllocateWindowDescFront<CompanyStationsWindow>(_company_stations_desc, company);
 }
@@ -2212,6 +2219,11 @@ static WindowDesc _station_view_desc(
  */
 void ShowStationViewWindow(StationID station)
 {
+#ifdef __ANDROID__
+	extern void AndroidShowStationView(int station_id);
+	AndroidShowStationView(station.base());
+	return;
+#endif
 	AllocateWindowDescFront<StationViewWindow>(_station_view_desc, station);
 }
 

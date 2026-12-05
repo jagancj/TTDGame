@@ -1102,6 +1102,13 @@ static WindowDesc _save_dialog_desc(
  */
 void ShowSaveLoadDialog(AbstractFileType abstract_filetype, SaveLoadOperation fop)
 {
+#ifdef __ANDROID__
+	if (abstract_filetype == AbstractFileType::Savegame) {
+		extern void AndroidShowSaveLoad(bool is_save);
+		AndroidShowSaveLoad(fop == SaveLoadOperation::Save);
+		return;
+	}
+#endif
 	CloseWindowById(WindowClass::SaveLoad, 0);
 
 	if (fop == SaveLoadOperation::Save) {

@@ -24,7 +24,7 @@ android {
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "org.openttd.openttd"
+        applicationId = "com.unic.ttdnext"
         minSdk = 24
         targetSdk = 35
         versionCode = 170000

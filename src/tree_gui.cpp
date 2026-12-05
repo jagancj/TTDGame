@@ -242,6 +242,13 @@ public:
 		}
 	}
 
+#ifdef __ANDROID__
+	bool AndroidUsesTwoPointSizing() const override
+	{
+		return _game_mode != GameMode::Editor && this->mode == PM_NORMAL;
+	}
+#endif
+
 	void OnPlaceObjectAbort() override
 	{
 		this->tree_to_plant = -1;
@@ -320,5 +327,10 @@ static WindowDesc _build_trees_desc(
 void ShowBuildTreesToolbar()
 {
 	if (_game_mode != GameMode::Editor && !Company::IsValidID(_local_company)) return;
-	AllocateWindowDescFront<BuildTreesWindow>(_build_trees_desc, 0);
+	Window *w = AllocateWindowDescFront<BuildTreesWindow>(_build_trees_desc, 0);
+#ifdef __ANDROID__
+	if (w != nullptr) {
+		w->OnClick({0, 0}, WID_BT_TYPE_RANDOM, 1);
+	}
+#endif
 }

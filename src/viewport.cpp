@@ -87,6 +87,7 @@
 #include "town_kdtree.h"
 #include "viewport_sprite_sorter.h"
 #include "bridge_map.h"
+#include "industry_map.h"
 #include "command_func.h"
 #include "network/network_func.h"
 #include "framerate_type.h"
@@ -470,6 +471,46 @@ Point GetTileBelowCursor()
 Point AndroidScreenToWorldPt(int sx, int sy)
 {
 	return GetTileFromScreenXY(sx, sy, sx, sy);
+}
+
+void AndroidComputeScreenTargetVector(TileIndex tile, int *out_deg, int *out_dist, bool *out_on_screen)
+{
+	if (out_deg != nullptr) *out_deg = 0;
+	if (out_dist != nullptr) *out_dist = 0;
+	if (out_on_screen != nullptr) *out_on_screen = false;
+	if (!IsValidTile(tile)) return;
+
+	const Window *mw = GetMainWindow();
+	const Viewport *vp = (mw != nullptr) ? mw->viewport.get() : nullptr;
+	if (vp == nullptr) return;
+
+	int wx = static_cast<int>(TileX(tile) * TILE_SIZE + TILE_SIZE / 2);
+	int wy = static_cast<int>(TileY(tile) * TILE_SIZE + TILE_SIZE / 2);
+	Point p = RemapCoords(wx, wy, GetSlopePixelZ(wx, wy));
+
+	int cam_x = vp->virtual_left + vp->virtual_width / 2;
+	int cam_y = vp->virtual_top + vp->virtual_height / 2;
+	int dx_virt = p.x - cam_x;
+	int dy_virt = p.y - cam_y;
+
+	if (out_on_screen != nullptr) {
+		*out_on_screen = (std::abs(dx_virt) <= (vp->virtual_width * 9) / 20) &&
+				(std::abs(dy_virt) <= (vp->virtual_height * 9) / 20);
+	}
+	if (out_deg != nullptr) {
+		double deg = std::atan2(static_cast<double>(dx_virt), static_cast<double>(-dy_virt)) * (180.0 / 3.14159265358979323846);
+		if (deg < 0.0) deg += 360.0;
+		*out_deg = static_cast<int>(std::lround(deg)) % 360;
+	}
+	if (out_dist != nullptr) {
+		Point ct = TranslateXYToTileCoord(*vp, vp->left + vp->width / 2, vp->top + vp->height / 2, true);
+		if (ct.x != -1) {
+			TileIndex center_tile = TileVirtXY(ct.x, ct.y);
+			if (IsValidTile(center_tile)) {
+				*out_dist = static_cast<int>(DistanceManhattan(center_tile, tile));
+			}
+		}
+	}
 }
 #endif
 
@@ -1127,6 +1168,21 @@ static void HighlightTownLocalAuthorityTiles(const TileInfo *ti)
 
 }
 
+#ifdef __ANDROID__
+extern int AndroidGetIndustryHighlightRole(uint16_t industry_id);
+
+static void HighlightIndustryChainTiles(const TileInfo *ti)
+{
+	if (GetTileType(ti->tile) != TileType::Industry) return;
+	int role = AndroidGetIndustryHighlightRole(GetIndustryIndex(ti->tile).base());
+	if (role == 1) {
+		DrawTileSelectionRect(ti, PALETTE_SEL_TILE_RED);
+	} else if (role == 2) {
+		DrawTileSelectionRect(ti, PALETTE_SEL_TILE_BLUE);
+	}
+}
+#endif
+
 /**
  * Checks if the specified tile is selected and if so draws selection using correct selectionstyle.
  * @param *ti TileInfo Tile that is being drawn
@@ -1135,6 +1191,11 @@ static void DrawTileSelection(const TileInfo *ti)
 {
 	/* Highlight tiles inside local authority of selected towns. */
 	HighlightTownLocalAuthorityTiles(ti);
+
+#ifdef __ANDROID__
+	/* Highlight selected Industry supply chain (Provider vs Receiver). */
+	HighlightIndustryChainTiles(ti);
+#endif
 
 	/* Draw a red error square? */
 	bool is_redsq = _thd.redsq == ti->tile;

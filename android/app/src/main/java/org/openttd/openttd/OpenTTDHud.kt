@@ -10,6 +10,7 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -32,11 +33,14 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -114,7 +118,13 @@ data class HudState(
     val hudSheetRequest: Int = 0,
     val vehicleTabRequest: Int = 0,
     val orderPickVehicleId: Int = -1,
-    val stationConfigPacked: Int = 0
+    val stationConfigPacked: Int = 0,
+    val compassAPacked: Int = 0,
+    val compassBPacked: Int = 0,
+    val compassATile: Int = -1,
+    val compassBTile: Int = -1,
+    val highlightIndustryId: Int = -1,
+    val highlightChainLabel: String = ""
 )
 
 object HudAction {
@@ -150,15 +160,63 @@ object HudAction {
     const val CLOSE_TOP_WINDOW = 43
 }
 
-private val GlassBg = Color(0xEB111827)
-private val GlassBgElevated = Color(0xF51A2234)
-private val GlassBorder = Color(0x3DFFFFFF)
+private val GlassBg = Color(0xD80D1614)
+private val GlassBgElevated = Color(0xEA121D1A)
+private val GlassBorder = Color(0x42A7C4B5)
 private val AccentEmerald = Color(0xFF10B981)
 private val AccentSky = Color(0xFF38BDF8)
 private val AccentAmber = Color(0xFFF59E0B)
 private val AccentCoral = Color(0xFFEF4444)
+private val AccentProvider = Color(0xFFF97316)
+private val AccentReceiver = Color(0xFF06B6D4)
 private val TextPrimary = Color(0xFFF8FAFC)
-private val TextMuted = Color(0xFF94A3B8)
+private val TextMuted = Color(0xFFA7B8B0)
+
+@Composable
+private fun EngineSpriteThumbnail(
+    engineId: Int,
+    onGetEngineSprite: (Int) -> IntArray?,
+    modifier: Modifier = Modifier
+) {
+    if (engineId < 0) return
+    val spriteBitmap by produceState<ImageBitmap?>(initialValue = null, key1 = engineId) {
+        var attempt = 0
+        while (value == null && attempt < 8) {
+            val raw = onGetEngineSprite(engineId)
+            if (raw != null && raw.size >= 3) {
+                val w = raw[0]
+                val h = raw[1]
+                if (w > 0 && h > 0 && raw.size >= 2 + w * h) {
+                    value = Bitmap.createBitmap(raw, 2, w, w, h, Bitmap.Config.ARGB_8888).asImageBitmap()
+                    break
+                }
+            }
+            attempt++
+            kotlinx.coroutines.delay(70)
+        }
+    }
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = Color(0x7809100E),
+        border = BorderStroke(1.dp, Color(0x2EFFFFFF)),
+        modifier = modifier
+    ) {
+        Box(modifier = Modifier.fillMaxSize().padding(3.dp), contentAlignment = Alignment.Center) {
+            val bmp = spriteBitmap
+            if (bmp != null) {
+                Image(
+                    bitmap = bmp,
+                    contentDescription = null,
+                    contentScale = ContentScale.Fit,
+                    filterQuality = FilterQuality.None,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                Icon(Icons.Rounded.DirectionsTransit, contentDescription = null, tint = TextMuted.copy(alpha = 0.45f), modifier = Modifier.size(16.dp))
+            }
+        }
+    }
+}
 
 private enum class DockCategory(val label: String, val icon: ImageVector) {
     BUILD("Build", Icons.Rounded.Construction),
@@ -268,7 +326,11 @@ fun OpenTTDHudOverlay(
     onStartOrderMapPick: (Int) -> Unit,
     onModifyVehicleOrder: (Int, Int, Int, Int) -> Unit,
     onGetVehicleRefitOptions: (Int) -> List<String>,
-    onRefitVehicle: (Int, Int, Int) -> Unit
+    onRefitVehicle: (Int, Int, Int) -> Unit,
+    onHighlightIndustryChain: (Int) -> Unit,
+    onGetIndustryChain: (Int) -> List<String>,
+    onPreloadEngineSprites: (Int) -> Unit,
+    onGetEngineSprite: (Int) -> IntArray?
 ) {
     var showWorldGenSheet by remember { mutableStateOf(false) }
     var showSettingsSheet by remember { mutableStateOf(false) }
@@ -287,6 +349,10 @@ fun OpenTTDHudOverlay(
     var hdProgress by remember { mutableFloatStateOf(0f) }
     var hdNeedsRestart by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    val leftModalOpen = state.smallMapOpen || showFinancesSheet || activeDirectoryMode != null ||
+        activeFleetTab != null || state.saveLoadMode > 0 || state.stationViewId >= 0 ||
+        state.townViewId >= 0 || state.industryViewId >= 0 || state.depotTile >= 0 ||
+        (state.vehicleViewId >= 0 && state.orderPickVehicleId < 0) || state.bridgeActive
 
     val handleHudAction: (Int) -> Unit = { actionId ->
         showManageMenu = false
@@ -425,14 +491,58 @@ fun OpenTTDHudOverlay(
                 )
             }
         } else {
-            // Top-Left Corner Micro-Pill (Cash, Date, Speed)
-            LandscapeTopLeftPill(
-                state = state,
-                onAction = handleHudAction,
+            // Top-Left Corner Micro-Pill (Cash, Date, Speed) — yield cleanly when left drawers/minimap open
+            AnimatedVisibility(
+                visible = !leftModalOpen,
+                enter = fadeIn(),
+                exit = fadeOut(),
                 modifier = Modifier.align(Alignment.TopStart)
-            )
+            ) {
+                LandscapeTopLeftPill(
+                    state = state,
+                    onAction = handleHudAction
+                )
+            }
 
-            // Top-Right Corner Micro-Cluster (Active Compass + Map / Manage / Menu)
+            // Top-Center Stack: Live Direction Finder & Active Industry Supply Chain Banner (zero overlap!)
+            val showCompassBanner = (state.compassPickMode > 0 || state.compassATile >= 0 || state.compassBTile >= 0) &&
+                !leftModalOpen && !state.hasDialogOpen && !state.errorPending && !state.confirmPending
+            val showChainBanner = state.highlightIndustryId >= 0 &&
+                !leftModalOpen && !state.hasDialogOpen && !state.errorPending && !state.confirmPending
+            if (showCompassBanner || showChainBanner) {
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 6.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    if (showCompassBanner) {
+                        LiveCompassDirectionBar(
+                            state = state,
+                            onJumpToA = { if (state.compassATile >= 0) onJumpToTile(state.compassATile) },
+                            onJumpToB = { if (state.compassBTile >= 0) onJumpToTile(state.compassBTile) },
+                            onOpenCompass = {
+                                showManageMenu = false
+                                showCompassSheet = true
+                            },
+                            onClear = onClearCompass
+                        )
+                    }
+                    if (showChainBanner) {
+                        IndustryChainBanner(
+                            label = state.highlightChainLabel,
+                            onOpenRadar = {
+                                showManageMenu = false
+                                handleHudAction(HudAction.OPEN_MAP)
+                            },
+                            onClear = { onHighlightIndustryChain(-1) }
+                        )
+                    }
+                }
+            }
+
+            // Top-Right Corner Micro-Cluster (Direction Finder / Map / Manage Menu)
             AnimatedVisibility(
                 visible = !state.hasDialogOpen,
                 enter = fadeIn(),
@@ -456,9 +566,10 @@ fun OpenTTDHudOverlay(
                 )
             }
 
-            // Right-Edge Vertical Thumb Rail (Undo / Zoom / Build Categories & Tools)
+            // Right-Edge Vertical Thumb Rail (yields cleanly when Manage / Finances / Settings / Compass are open)
             AnimatedVisibility(
-                visible = !state.hasDialogOpen && !showSettingsSheet && !showCompassSheet && state.saveLoadMode == 0,
+                visible = !state.hasDialogOpen && !showSettingsSheet && !showCompassSheet &&
+                    !showFinancesSheet && !showManageMenu && state.saveLoadMode == 0,
                 enter = slideInHorizontally { it } + fadeIn(),
                 exit = slideOutHorizontally { it } + fadeOut(),
                 modifier = Modifier.align(Alignment.BottomEnd)
@@ -499,9 +610,10 @@ fun OpenTTDHudOverlay(
                 )
             }
 
-            // Floating Tap-to-Preview Confirm Pill (Bottom Center, only when building or picking station order!)
+            // Floating Tap-to-Preview Confirm Pill (Bottom Center, yields cleanly to sheets/menus)
             AnimatedVisibility(
-                visible = (state.activeTool || state.orderPickVehicleId >= 0) && !state.hasDialogOpen && !state.confirmPending,
+                visible = (state.activeTool || state.orderPickVehicleId >= 0) && !state.hasDialogOpen &&
+                    !state.confirmPending && !leftModalOpen && !showManageMenu,
                 enter = slideInVertically { it } + fadeIn(),
                 exit = slideOutVertically { it } + fadeOut(),
                 modifier = Modifier
@@ -538,7 +650,7 @@ fun OpenTTDHudOverlay(
                 exit = fadeOut(),
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(top = 42.dp)
+                    .padding(top = 48.dp, end = 2.dp)
             ) {
                 ModernManageMenuSheet(
                     onOpenFleet = { tab ->
@@ -611,8 +723,10 @@ fun OpenTTDHudOverlay(
         ) {
             ModernDirectorySheet(
                 isIndustry = activeDirectoryMode == 1,
+                highlightedIndustryId = state.highlightIndustryId,
                 onGetTowns = onGetTowns,
                 onGetIndustries = onGetIndustries,
+                onHighlightIndustryChain = onHighlightIndustryChain,
                 onJumpToTile = { tile ->
                     activeDirectoryMode = null
                     onJumpToTile(tile)
@@ -630,6 +744,8 @@ fun OpenTTDHudOverlay(
             ModernFleetSheet(
                 initialTab = activeFleetTab ?: 0,
                 onGetFleet = onGetFleet,
+                onPreloadSprites = onPreloadEngineSprites,
+                onGetEngineSprite = onGetEngineSprite,
                 onJumpToTile = { tile ->
                     activeFleetTab = null
                     onJumpToTile(tile)
@@ -649,8 +765,11 @@ fun OpenTTDHudOverlay(
             modifier = Modifier.align(Alignment.CenterStart)
         ) {
             ModernSmallMapSheet(
+                highlightIndustryId = state.highlightIndustryId,
+                highlightChainLabel = state.highlightChainLabel,
                 onGetMinimapPixels = onGetMinimapPixels,
                 onJumpToFrac = onJumpToMapFrac,
+                onClearHighlight = { onHighlightIndustryChain(-1) },
                 onDismiss = onCloseSmallMap
             )
         }
@@ -720,7 +839,7 @@ fun OpenTTDHudOverlay(
         }
 
         AnimatedVisibility(
-            visible = state.railStationOpen && !state.hasDialogOpen,
+            visible = state.railStationOpen && !state.hasDialogOpen && !leftModalOpen,
             enter = slideInHorizontally { -it } + fadeIn(),
             exit = slideOutHorizontally { -it } + fadeOut(),
             modifier = Modifier
@@ -736,7 +855,7 @@ fun OpenTTDHudOverlay(
         }
 
         AnimatedVisibility(
-            visible = state.railSignalOpen && !state.hasDialogOpen,
+            visible = state.railSignalOpen && !state.hasDialogOpen && !leftModalOpen,
             enter = slideInHorizontally { -it } + fadeIn(),
             exit = slideOutHorizontally { -it } + fadeOut(),
             modifier = Modifier
@@ -794,7 +913,17 @@ fun OpenTTDHudOverlay(
         ) {
             ModernIndustryViewSheet(
                 industryId = state.industryViewId,
+                highlightedIndustryId = state.highlightIndustryId,
                 onGetInfo = onGetIndustryInfo,
+                onGetChain = onGetIndustryChain,
+                onToggleChainHighlight = {
+                    val target = if (state.highlightIndustryId == state.industryViewId) -1 else state.industryViewId
+                    onHighlightIndustryChain(target)
+                },
+                onOpenRadar = {
+                    onCloseIndustryView()
+                    handleHudAction(HudAction.OPEN_MAP)
+                },
                 onJumpToTile = { tile ->
                     onCloseIndustryView()
                     onJumpToTile(tile)
@@ -814,6 +943,8 @@ fun OpenTTDHudOverlay(
                 depotTypeRaw = state.depotType,
                 onGetVehicles = onGetDepotVehicles,
                 onGetEngines = onGetBuildableEngines,
+                onPreloadSprites = onPreloadEngineSprites,
+                onGetEngineSprite = onGetEngineSprite,
                 onBuy = onBuyVehicle,
                 onSell = onSellVehicle,
                 onStartStop = { vid -> onVehicleAction(vid, 0) },
@@ -835,6 +966,8 @@ fun OpenTTDHudOverlay(
                 vehicleId = state.vehicleViewId,
                 initialTab = state.vehicleTabRequest,
                 onGetDetails = onGetVehicleDetails,
+                onPreloadSprites = onPreloadEngineSprites,
+                onGetEngineSprite = onGetEngineSprite,
                 onAction = onVehicleAction,
                 onGetStations = onGetPlayerStations,
                 onAddOrder = onAddVehicleOrder,
@@ -865,7 +998,7 @@ fun OpenTTDHudOverlay(
         }
 
         AnimatedVisibility(
-            visible = state.roadStationOpen && !state.hasDialogOpen,
+            visible = state.roadStationOpen && !state.hasDialogOpen && !leftModalOpen,
             enter = slideInHorizontally { -it } + fadeIn(),
             exit = slideOutHorizontally { -it } + fadeOut(),
             modifier = Modifier
@@ -881,7 +1014,7 @@ fun OpenTTDHudOverlay(
         }
 
         AnimatedVisibility(
-            visible = state.depotDirMode > 0 && !state.hasDialogOpen,
+            visible = state.depotDirMode > 0 && !state.hasDialogOpen && !leftModalOpen,
             enter = slideInHorizontally { -it } + fadeIn(),
             exit = slideOutHorizontally { -it } + fadeOut(),
             modifier = Modifier
@@ -897,7 +1030,7 @@ fun OpenTTDHudOverlay(
         }
 
         AnimatedVisibility(
-            visible = state.airportOpen && !state.hasDialogOpen,
+            visible = state.airportOpen && !state.hasDialogOpen && !leftModalOpen,
             enter = slideInHorizontally { -it } + fadeIn(),
             exit = slideOutHorizontally { -it } + fadeOut(),
             modifier = Modifier
@@ -1246,13 +1379,138 @@ private fun LandscapeTopLeftPill(
 }
 
 @Composable
+private fun LiveCompassDirectionBar(
+    state: HudState,
+    onJumpToA: () -> Unit,
+    onJumpToB: () -> Unit,
+    onOpenCompass: () -> Unit,
+    onClear: () -> Unit
+) {
+    if (state.compassPickMode > 0) {
+        Surface(
+            shape = CircleShape,
+            color = GlassBgElevated,
+            border = BorderStroke(1.dp, AccentSky),
+            shadowElevation = 10.dp
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
+                Icon(Icons.Rounded.TouchApp, contentDescription = null, tint = AccentSky, modifier = Modifier.size(15.dp))
+                Text(
+                    text = if (state.compassPickMode == 1) "Tap Map to mark Point A" else "Tap Map to mark Point B",
+                    color = TextPrimary,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                IconButton(onClick = onClear, modifier = Modifier.size(20.dp)) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Cancel", tint = TextMuted, modifier = Modifier.size(14.dp))
+                }
+            }
+        }
+        return
+    }
+
+    Surface(
+        shape = CircleShape,
+        color = GlassBgElevated,
+        border = BorderStroke(1.dp, GlassBorder),
+        shadowElevation = 10.dp
+    ) {
+        Row(
+            modifier = Modifier.padding(start = 6.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            if (state.compassATile >= 0) {
+                CompassVectorChip(
+                    tag = "A",
+                    packed = state.compassAPacked,
+                    accent = AccentSky,
+                    onClick = onJumpToA
+                )
+            }
+            if (state.compassBTile >= 0) {
+                CompassVectorChip(
+                    tag = "B",
+                    packed = state.compassBPacked,
+                    accent = AccentEmerald,
+                    onClick = onJumpToB
+                )
+            }
+            Surface(
+                onClick = onOpenCompass,
+                shape = CircleShape,
+                color = Color(0x1EFFFFFF)
+            ) {
+                Icon(
+                    Icons.Rounded.Explore,
+                    contentDescription = "Edit Points",
+                    tint = TextMuted,
+                    modifier = Modifier.padding(5.dp).size(14.dp)
+                )
+            }
+            IconButton(onClick = onClear, modifier = Modifier.size(22.dp)) {
+                Icon(Icons.Rounded.Close, contentDescription = "Clear pins", tint = TextMuted, modifier = Modifier.size(14.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun CompassVectorChip(
+    tag: String,
+    packed: Int,
+    accent: Color,
+    onClick: () -> Unit
+) {
+    val dirLabels = remember { listOf("N", "NE", "E", "SE", "S", "SW", "W", "NW") }
+    val onScreen = (packed and 2) != 0
+    val deg = (packed shr 2) and 0x1FF
+    val dist = (packed shr 11) and 0xFFFF
+    val dirIdx = ((deg + 22) / 45) % 8
+    val dirLabel = dirLabels[dirIdx]
+
+    Surface(
+        onClick = onClick,
+        shape = CircleShape,
+        color = accent.copy(alpha = 0.16f),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.55f))
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Text(tag, color = accent, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
+            if (onScreen) {
+                Icon(Icons.Rounded.MyLocation, contentDescription = null, tint = accent, modifier = Modifier.size(13.dp))
+                Text("In view", color = TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+            } else {
+                Icon(
+                    imageVector = Icons.Rounded.Navigation,
+                    contentDescription = "$tag $dirLabel",
+                    tint = accent,
+                    modifier = Modifier
+                        .size(14.dp)
+                        .rotate(deg.toFloat())
+                )
+                Text("$dirLabel · ${dist}t", color = TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+            }
+        }
+    }
+}
+
+@Composable
 private fun LandscapeTopRightCluster(
     state: HudState,
     manageOpen: Boolean,
     onToggleManage: () -> Unit,
     onOpenCompass: () -> Unit,
-    onSwapCompass: () -> Unit,
-    onClearCompass: () -> Unit,
+    @Suppress("UNUSED_PARAMETER") onSwapCompass: () -> Unit,
+    @Suppress("UNUSED_PARAMETER") onClearCompass: () -> Unit,
     onAction: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -1261,74 +1519,6 @@ private fun LandscapeTopRightCluster(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        if (state.compassPickMode > 0) {
-            Surface(
-                shape = CircleShape,
-                color = GlassBgElevated,
-                border = BorderStroke(1.dp, AccentSky),
-                shadowElevation = 8.dp
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    Icon(Icons.Rounded.TouchApp, contentDescription = null, tint = AccentSky, modifier = Modifier.size(14.dp))
-                    Text(
-                        text = if (state.compassPickMode == 1) "Tap Start (A)" else "Tap Target (B)",
-                        color = TextPrimary,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                    IconButton(onClick = onClearCompass, modifier = Modifier.size(18.dp)) {
-                        Icon(Icons.Rounded.Close, contentDescription = "Cancel pick", tint = TextMuted, modifier = Modifier.size(13.dp))
-                    }
-                }
-            }
-        } else if (state.compassActive) {
-            val dirLabels = remember { listOf("N", "NE", "E", "SE", "S", "SW", "W", "NW") }
-            val dirLabel = dirLabels.getOrElse(state.compassDir.coerceIn(0, 7)) { "N" }
-            Surface(
-                onClick = onOpenCompass,
-                shape = CircleShape,
-                color = GlassBg,
-                border = BorderStroke(1.dp, AccentEmerald.copy(alpha = 0.7f)),
-                shadowElevation = 8.dp
-            ) {
-                Row(
-                    modifier = Modifier.padding(start = 8.dp, end = 4.dp, top = 3.dp, bottom = 3.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Navigation,
-                        contentDescription = "Direction $dirLabel",
-                        tint = AccentEmerald,
-                        modifier = Modifier
-                            .size(15.dp)
-                            .rotate(state.compassDir * 45f)
-                    )
-                    Text(dirLabel, color = AccentEmerald, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
-                    Surface(
-                        onClick = onSwapCompass,
-                        shape = CircleShape,
-                        color = Color(0x22FFFFFF)
-                    ) {
-                        Text(
-                            text = if (state.compassSwapped) "B→A" else "A→B",
-                            color = TextPrimary,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
-                        )
-                    }
-                    IconButton(onClick = onClearCompass, modifier = Modifier.size(18.dp)) {
-                        Icon(Icons.Rounded.Close, contentDescription = "Clear compass", tint = TextMuted, modifier = Modifier.size(13.dp))
-                    }
-                }
-            }
-        }
-
         Surface(
             shape = CircleShape,
             color = GlassBg,
@@ -1340,7 +1530,7 @@ private fun LandscapeTopRightCluster(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
-                HudIconPill(icon = Icons.Rounded.Explore, active = state.compassActive, activeColor = AccentEmerald, compact = true, onClick = onOpenCompass)
+                HudIconPill(icon = Icons.Rounded.Explore, active = state.compassActive || state.compassPickMode > 0, activeColor = AccentEmerald, compact = true, onClick = onOpenCompass)
                 HudIconPill(icon = Icons.Rounded.Map, active = state.smallMapOpen, activeColor = AccentSky, compact = true) {
                     onAction(HudAction.OPEN_MAP)
                 }
@@ -1682,7 +1872,7 @@ private fun FloatingPreviewConfirmBar(
         Surface(
             shape = CircleShape,
             color = GlassBg,
-            border = BorderStroke(1.dp, GlassBorder),
+            border = BorderStroke(1.dp, if (state.previewTwoPoint && state.paintDragMode) AccentEmerald.copy(alpha = 0.6f) else GlassBorder),
             shadowElevation = 8.dp
         ) {
             Row(
@@ -1690,11 +1880,16 @@ private fun FloatingPreviewConfirmBar(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Icon(Icons.Rounded.TouchApp, contentDescription = null, tint = AccentSky, modifier = Modifier.size(15.dp))
+                Icon(
+                    imageVector = if (state.previewTwoPoint && state.paintDragMode) Icons.Rounded.Gesture else Icons.Rounded.TouchApp,
+                    contentDescription = null,
+                    tint = if (state.previewTwoPoint && state.paintDragMode) AccentEmerald else AccentSky,
+                    modifier = Modifier.size(15.dp)
+                )
                 Text(
                     text = when {
-                        state.paintDragMode -> "Drag on map to lay"
-                        state.previewTwoPoint -> "Pan freely • Tap Point A"
+                        state.previewTwoPoint && state.paintDragMode -> "Drag tiles to preview"
+                        state.previewTwoPoint -> "Pan freely • Tap Draw to lay"
                         else -> "Pan freely • Tap tile to place"
                     },
                     color = TextPrimary,
@@ -1705,52 +1900,31 @@ private fun FloatingPreviewConfirmBar(
                     Surface(
                         onClick = onTogglePaintMode,
                         shape = CircleShape,
-                        color = if (state.paintDragMode) AccentAmber.copy(alpha = 0.28f) else Color(0x22FFFFFF),
-                        border = BorderStroke(1.dp, if (state.paintDragMode) AccentAmber else GlassBorder)
+                        color = if (state.paintDragMode) AccentSky.copy(alpha = 0.24f) else AccentEmerald,
+                        border = BorderStroke(1.dp, if (state.paintDragMode) AccentSky else AccentEmerald)
                     ) {
-                        Text(
-                            text = if (state.paintDragMode) "Drag ON" else "Tap A→B",
-                            color = if (state.paintDragMode) AccentAmber else AccentSky,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (state.paintDragMode) Icons.Rounded.PanTool else Icons.Rounded.Edit,
+                                contentDescription = null,
+                                tint = if (state.paintDragMode) AccentSky else Color(0xFF022C22),
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                text = if (state.paintDragMode) "Pan" else "Draw",
+                                color = if (state.paintDragMode) AccentSky else Color(0xFF022C22),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                        }
                     }
                 }
                 IconButton(onClick = onCancelTool, modifier = Modifier.size(20.dp)) {
                     Icon(Icons.Rounded.Close, contentDescription = "Cancel tool", tint = AccentCoral, modifier = Modifier.size(14.dp))
-                }
-            }
-        }
-    } else if (state.previewMode == 2 && state.previewTwoPoint) {
-        Surface(
-            shape = CircleShape,
-            color = GlassBgElevated,
-            border = BorderStroke(1.dp, AccentSky.copy(alpha = 0.75f)),
-            shadowElevation = 14.dp
-        ) {
-            Row(
-                modifier = Modifier.padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Icon(Icons.Rounded.Place, contentDescription = null, tint = AccentSky, modifier = Modifier.size(16.dp))
-                Column {
-                    Text(
-                        text = state.previewLabel.ifEmpty { "Point A Selected" },
-                        color = TextPrimary,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = "Pan freely • Tap Point B to direct",
-                        color = AccentSky,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-                IconButton(onClick = onClear, modifier = Modifier.size(26.dp)) {
-                    Icon(Icons.Rounded.Close, contentDescription = "Clear Point A", tint = TextMuted, modifier = Modifier.size(16.dp))
                 }
             }
         }
@@ -1777,7 +1951,7 @@ private fun FloatingPreviewConfirmBar(
                     Text(
                         text = when {
                             !state.previewValid -> "Blocked / Invalid terrain"
-                            costText.isNotEmpty() -> if (state.previewTwoPoint) "Est. $costText • Tap to adjust B" else "Est. $costText"
+                            costText.isNotEmpty() -> "Est. $costText"
                             else -> "Ready to build"
                         },
                         color = if (!state.previewValid) AccentCoral else AccentEmerald,
@@ -1853,15 +2027,15 @@ private fun ModernManageMenuSheet(
     onDismiss: () -> Unit
 ) {
     Surface(
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(16.dp),
         color = GlassBgElevated,
         border = BorderStroke(1.dp, GlassBorder),
-        shadowElevation = 16.dp,
-        modifier = Modifier.width(236.dp)
+        shadowElevation = 18.dp,
+        modifier = Modifier.width(228.dp)
     ) {
         Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("Manage & Game", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                Text("Company & World", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                 IconButton(onClick = onDismiss, modifier = Modifier.size(22.dp)) {
                     Icon(Icons.Rounded.Close, contentDescription = "Close", tint = TextMuted, modifier = Modifier.size(14.dp))
                 }
@@ -1887,6 +2061,50 @@ private fun ModernManageMenuSheet(
                 ManageMenuTile("Save", Icons.Rounded.Save, AccentEmerald, Modifier.weight(1f)) { onSave() }
                 ManageMenuTile("Load", Icons.Rounded.FolderOpen, AccentSky, Modifier.weight(1f)) { onLoad() }
                 ManageMenuTile("Options", Icons.Rounded.Settings, TextPrimary, Modifier.weight(1f)) { onOpenSettings() }
+            }
+        }
+    }
+}
+
+@Composable
+private fun IndustryChainBanner(
+    label: String,
+    onOpenRadar: () -> Unit,
+    onClear: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = GlassBgElevated,
+        border = BorderStroke(1.dp, AccentProvider.copy(alpha = 0.55f)),
+        shadowElevation = 12.dp
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp)
+        ) {
+            Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(AccentProvider))
+            Icon(Icons.AutoMirrored.Rounded.ArrowForward, contentDescription = null, tint = TextMuted, modifier = Modifier.size(12.dp))
+            Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(AccentReceiver))
+            Text(
+                label.ifBlank { "Supply Chain Active" },
+                color = TextPrimary,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 260.dp)
+            )
+            Surface(
+                onClick = onOpenRadar,
+                shape = CircleShape,
+                color = AccentReceiver.copy(alpha = 0.22f),
+                border = BorderStroke(1.dp, AccentReceiver.copy(alpha = 0.6f))
+            ) {
+                Text("Radar", color = AccentReceiver, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp))
+            }
+            IconButton(onClick = onClear, modifier = Modifier.size(20.dp)) {
+                Icon(Icons.Rounded.Close, contentDescription = "Clear highlight", tint = TextMuted, modifier = Modifier.size(13.dp))
             }
         }
     }
@@ -3037,8 +3255,10 @@ private fun FinanceRow(label: String, value: String, bold: Boolean = false) {
 @Composable
 private fun ModernDirectorySheet(
     isIndustry: Boolean,
+    highlightedIndustryId: Int,
     onGetTowns: () -> List<String>,
     onGetIndustries: () -> List<String>,
+    onHighlightIndustryChain: (Int) -> Unit,
     onJumpToTile: (Int) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -3055,9 +3275,9 @@ private fun ModernDirectorySheet(
         color = GlassBgElevated,
         border = BorderStroke(1.dp, GlassBorder),
         shadowElevation = 20.dp,
-        modifier = Modifier.width(344.dp).fillMaxHeight().padding(4.dp)
+        modifier = Modifier.width(356.dp).fillMaxHeight().padding(4.dp)
     ) {
-        Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Icon(
@@ -3076,7 +3296,7 @@ private fun ModernDirectorySheet(
             Surface(
                 onClick = { showKeyboard = !showKeyboard },
                 shape = RoundedCornerShape(12.dp),
-                color = Color(0xFF090F1D),
+                color = Color(0xFF0A1210),
                 border = BorderStroke(1.dp, if (showKeyboard) AccentSky else GlassBorder),
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -3096,19 +3316,32 @@ private fun ModernDirectorySheet(
             Column(modifier = Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 filtered.take(100).forEach { row ->
                     val parts = row.split("\t")
+                    val id = parts.getOrNull(0)?.toIntOrNull() ?: -1
                     val name = parts.getOrNull(1) ?: ""
-                    val sub = if (isIndustry) "Tap to locate" else "Pop: ${parts.getOrNull(2) ?: "0"}"
+                    val sub = if (isIndustry) "Locate" else "Pop: ${parts.getOrNull(2) ?: "0"}"
                     val tile = (if (isIndustry) parts.getOrNull(2) else parts.getOrNull(3))?.toIntOrNull() ?: -1
+                    val isHl = isIndustry && id >= 0 && id == highlightedIndustryId
                     Surface(
                         onClick = { if (tile >= 0) onJumpToTile(tile) },
                         shape = RoundedCornerShape(12.dp),
-                        color = Color(0x22FFFFFF),
-                        border = BorderStroke(1.dp, Color(0x22FFFFFF)),
+                        color = if (isHl) AccentProvider.copy(alpha = 0.16f) else Color(0x1EFFFFFF),
+                        border = BorderStroke(1.dp, if (isHl) AccentProvider else Color(0x22FFFFFF)),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Row(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Text(name, color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                            Text(sub, color = AccentSky, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        Row(modifier = Modifier.padding(horizontal = 11.dp, vertical = 9.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(name, color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            if (isIndustry && id >= 0) {
+                                Surface(
+                                    onClick = { onHighlightIndustryChain(if (isHl) -1 else id) },
+                                    shape = CircleShape,
+                                    color = if (isHl) AccentProvider.copy(alpha = 0.25f) else AccentReceiver.copy(alpha = 0.16f),
+                                    border = BorderStroke(1.dp, if (isHl) AccentProvider else AccentReceiver.copy(alpha = 0.6f))
+                                ) {
+                                    Text(if (isHl) "Clear" else "Chain", color = if (isHl) AccentProvider else AccentReceiver, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
+                                }
+                            } else {
+                                Text(sub, color = AccentSky, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                            }
                         }
                     }
                 }
@@ -3121,6 +3354,8 @@ private fun ModernDirectorySheet(
 private fun ModernFleetSheet(
     initialTab: Int,
     onGetFleet: (Int) -> List<String>,
+    onPreloadSprites: (Int) -> Unit,
+    onGetEngineSprite: (Int) -> IntArray?,
     onJumpToTile: (Int) -> Unit,
     onOpenClassicEntity: (Int, Int) -> Unit,
     onDismiss: () -> Unit
@@ -3129,14 +3364,18 @@ private fun ModernFleetSheet(
     val items = remember(selectedTab) { onGetFleet(selectedTab) }
     val tabLabels = listOf("Trains", "Road", "Ships", "Planes", "Stations")
 
+    LaunchedEffect(selectedTab) {
+        if (selectedTab < 4) onPreloadSprites(selectedTab)
+    }
+
     Surface(
         shape = RoundedCornerShape(18.dp),
         color = GlassBgElevated,
         border = BorderStroke(1.dp, GlassBorder),
         shadowElevation = 20.dp,
-        modifier = Modifier.width(356.dp).fillMaxHeight().padding(4.dp)
+        modifier = Modifier.width(376.dp).fillMaxHeight().padding(4.dp)
     ) {
-        Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text("Fleet & Stations (${items.size})", color = TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
                 IconButton(onClick = onDismiss, modifier = Modifier.size(30.dp)) {
@@ -3169,16 +3408,24 @@ private fun ModernFleetSheet(
                         val status = parts.getOrNull(2) ?: ""
                         val profit = parts.getOrNull(3)?.toLongOrNull() ?: 0L
                         val tile = parts.getOrNull(4)?.toIntOrNull() ?: -1
+                        val engineId = parts.getOrNull(5)?.toIntOrNull() ?: -1
                         Surface(
                             onClick = { if (tile >= 0) onJumpToTile(tile) },
                             shape = RoundedCornerShape(12.dp),
-                            color = Color(0x22FFFFFF),
+                            color = Color(0x20FFFFFF),
                             border = BorderStroke(1.dp, Color(0x22FFFFFF)),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Row(modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                            Row(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (selectedTab < 4 && engineId >= 0) {
+                                    EngineSpriteThumbnail(
+                                        engineId = engineId,
+                                        onGetEngineSprite = onGetEngineSprite,
+                                        modifier = Modifier.size(width = 64.dp, height = 28.dp)
+                                    )
+                                }
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(name, color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                    Text(name, color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     Text(if (selectedTab == 4) "Tap to locate" else "$status • Profit: £$profit", color = TextMuted, fontSize = 11.sp)
                                 }
                                 OutlinedButton(
@@ -3692,45 +3939,160 @@ private fun ModernTownViewSheet(
 @Composable
 private fun ModernIndustryViewSheet(
     industryId: Int,
+    highlightedIndustryId: Int,
     onGetInfo: (Int) -> List<String>,
+    onGetChain: (Int) -> List<String>,
+    onToggleChainHighlight: () -> Unit,
+    onOpenRadar: () -> Unit,
     onJumpToTile: (Int) -> Unit,
     onDismiss: () -> Unit
 ) {
     val info = remember(industryId) { onGetInfo(industryId) }
+    val chain = remember(industryId) { onGetChain(industryId) }
     val name = info.getOrElse(0) { "Industry" }
-    val prod = info.getOrElse(1) { "No cargo produced" }
+    val prod = info.getOrElse(1) { "None" }
     val tile = info.getOrElse(2) { "-1" }.toIntOrNull() ?: -1
+    val acc = info.getOrElse(3) { "None" }
+    val isHighlighted = highlightedIndustryId == industryId
+
+    val receivers = remember(chain) { chain.filter { it.startsWith("RECEIVER\t") } }
+    val providers = remember(chain) { chain.filter { it.startsWith("PROVIDER\t") } }
 
     Surface(
         shape = RoundedCornerShape(18.dp),
         color = GlassBgElevated,
-        border = BorderStroke(1.dp, GlassBorder),
+        border = BorderStroke(1.dp, if (isHighlighted) AccentProvider else GlassBorder),
         shadowElevation = 20.dp,
-        modifier = Modifier.width(336.dp).heightIn(max = 360.dp).padding(4.dp)
+        modifier = Modifier.width(364.dp).fillMaxHeight().padding(4.dp)
     ) {
-        Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(Icons.Rounded.Factory, contentDescription = null, tint = AccentAmber, modifier = Modifier.size(22.dp))
-                    Text(name, color = TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
+                    Icon(Icons.Rounded.Factory, contentDescription = null, tint = AccentAmber, modifier = Modifier.size(20.dp))
+                    Text(name, color = TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                IconButton(onClick = onDismiss, modifier = Modifier.size(30.dp)) {
+                IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) {
                     Icon(Icons.Rounded.Close, contentDescription = "Close", tint = TextMuted)
                 }
             }
-            Surface(shape = RoundedCornerShape(12.dp), color = Color(0x22FFFFFF), border = BorderStroke(1.dp, GlassBorder), modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("Last Month Production", color = TextMuted, fontSize = 11.sp)
-                    Text(prod, color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+
+            Surface(shape = RoundedCornerShape(12.dp), color = Color(0x1EFFFFFF), border = BorderStroke(1.dp, GlassBorder), modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("Last Month Production", color = TextMuted, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                        Text(prod, color = AccentProvider, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                    HorizontalDivider(color = GlassBorder)
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("Accepts Cargo", color = TextMuted, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                        Text(acc, color = AccentReceiver, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
                 }
             }
+
+            // Primary Supply Chain Highlighter CTA (2-color Provider vs Receiver on Map & Radar!)
             Button(
-                onClick = { if (tile >= 0) onJumpToTile(tile) },
+                onClick = onToggleChainHighlight,
                 shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = AccentAmber),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (isHighlighted) AccentProvider else AccentReceiver
+                ),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text("Locate on Map", color = Color(0xFF271700), fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                Icon(
+                    if (isHighlighted) Icons.Rounded.HighlightOff else Icons.Rounded.TrackChanges,
+                    contentDescription = null,
+                    tint = Color(0xFF041316),
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    if (isHighlighted) "Clear Chain Highlight" else "Highlight Supply Chain",
+                    color = Color(0xFF041316),
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(
+                    onClick = { if (tile >= 0) onJumpToTile(tile) },
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, AccentAmber.copy(alpha = 0.6f)),
+                    contentPadding = PaddingValues(vertical = 6.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Locate", color = AccentAmber, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+                OutlinedButton(
+                    onClick = onOpenRadar,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, AccentSky.copy(alpha = 0.6f)),
+                    contentPadding = PaddingValues(vertical = 6.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("World Radar", color = AccentSky, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+
+            Column(modifier = Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (receivers.isNotEmpty()) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(AccentReceiver))
+                        Text("Supplies To (${receivers.size} Receivers)", color = AccentReceiver, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
+                    receivers.take(40).forEach { row ->
+                        val p = row.split("\t")
+                        val pName = p.getOrNull(2) ?: ""
+                        val pCargo = p.getOrNull(3) ?: ""
+                        val pTile = p.getOrNull(4)?.toIntOrNull() ?: -1
+                        Surface(
+                            onClick = { if (pTile >= 0) onJumpToTile(pTile) },
+                            shape = RoundedCornerShape(10.dp),
+                            color = AccentReceiver.copy(alpha = 0.12f),
+                            border = BorderStroke(1.dp, AccentReceiver.copy(alpha = 0.4f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(pName, color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text("Receives $pCargo", color = AccentReceiver, fontSize = 10.sp)
+                                }
+                                Text("Go", color = AccentReceiver, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+                if (providers.isNotEmpty()) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 4.dp)) {
+                        Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(AccentProvider))
+                        Text("Supplied By (${providers.size} Providers)", color = AccentProvider, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
+                    providers.take(40).forEach { row ->
+                        val p = row.split("\t")
+                        val pName = p.getOrNull(2) ?: ""
+                        val pCargo = p.getOrNull(3) ?: ""
+                        val pTile = p.getOrNull(4)?.toIntOrNull() ?: -1
+                        Surface(
+                            onClick = { if (pTile >= 0) onJumpToTile(pTile) },
+                            shape = RoundedCornerShape(10.dp),
+                            color = AccentProvider.copy(alpha = 0.12f),
+                            border = BorderStroke(1.dp, AccentProvider.copy(alpha = 0.4f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(pName, color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text("Supplies $pCargo", color = AccentProvider, fontSize = 10.sp)
+                                }
+                                Text("Go", color = AccentProvider, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+                if (receivers.isEmpty() && providers.isEmpty()) {
+                    Text("Delivers directly to Town populations.", color = TextMuted, fontSize = 12.sp, modifier = Modifier.padding(vertical = 6.dp))
+                }
             }
         }
     }
@@ -3742,6 +4104,8 @@ private fun ModernDepotSheet(
     depotTypeRaw: Int,
     onGetVehicles: (Int, Int) -> List<String>,
     onGetEngines: (Int) -> List<String>,
+    onPreloadSprites: (Int) -> Unit,
+    onGetEngineSprite: (Int) -> IntArray?,
     onBuy: (Int, Int) -> Unit,
     onSell: (Int) -> Unit,
     onStartStop: (Int) -> Unit,
@@ -3751,44 +4115,85 @@ private fun ModernDepotSheet(
     val vType = depotTypeRaw and 0x3
     val openBuyInitially = (depotTypeRaw and 8) != 0
     var tab by remember(depotTile, depotTypeRaw) { mutableIntStateOf(if (openBuyInitially) 1 else 0) }
+    var railFilter by remember(depotTile, depotTypeRaw) { mutableIntStateOf(0) } // 0=All, 1=Engines, 2=Wagons
     var refresh by remember { mutableIntStateOf(0) }
     val vehicles = remember(depotTile, vType, refresh) { onGetVehicles(depotTile, vType) }
     val engines = remember(vType) { onGetEngines(vType) }
     val typeName = listOf("Train", "Road Vehicle", "Ship", "Aircraft").getOrElse(vType) { "Vehicle" }
 
+    LaunchedEffect(vType) {
+        onPreloadSprites(vType)
+    }
+
+    val filteredEngines = remember(engines, vType, railFilter) {
+        if (vType != 0 || railFilter == 0) engines
+        else engines.filter { row ->
+            val isWagon = row.split("\t").getOrNull(4) == "1"
+            if (railFilter == 1) !isWagon else isWagon
+        }
+    }
+
     Surface(
-        shape = RoundedCornerShape(24.dp),
+        shape = RoundedCornerShape(18.dp),
         color = GlassBgElevated,
         border = BorderStroke(1.dp, GlassBorder),
         shadowElevation = 20.dp,
-        modifier = Modifier.widthIn(min = 420.dp, max = 640.dp).heightIn(max = 500.dp).padding(12.dp)
+        modifier = Modifier.width(388.dp).fillMaxHeight().padding(4.dp)
     ) {
-        Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("$typeName Depot", color = TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-                IconButton(onClick = onDismiss, modifier = Modifier.size(30.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(
+                        when (vType) {
+                            0 -> Icons.Rounded.Train
+                            1 -> Icons.Rounded.LocalShipping
+                            2 -> Icons.Rounded.DirectionsBoat
+                            else -> Icons.Rounded.Flight
+                        },
+                        contentDescription = null,
+                        tint = AccentSky,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Text("$typeName Depot", color = TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                }
+                IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) {
                     Icon(Icons.Rounded.Close, contentDescription = "Close", tint = TextMuted)
                 }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 ConfigChip("In Depot (${vehicles.size})", tab == 0) { tab = 0; refresh++ }
                 ConfigChip("+ Buy $typeName (${engines.size})", tab == 1) { tab = 1 }
+            }
+            if (tab == 1 && vType == 0) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    ConfigChip("All", railFilter == 0) { railFilter = 0 }
+                    ConfigChip("Locomotives", railFilter == 1) { railFilter = 1 }
+                    ConfigChip("Wagons", railFilter == 2) { railFilter = 2 }
+                }
             }
             Column(modifier = Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (tab == 0) {
                     if (vehicles.isEmpty()) {
-                        Text("No vehicles in depot. Tap '+ Buy $typeName' to purchase one!", color = TextMuted, fontSize = 13.sp, modifier = Modifier.padding(16.dp))
+                        Text("No vehicles in depot. Tap '+ Buy $typeName' to build one!", color = TextMuted, fontSize = 13.sp, modifier = Modifier.padding(16.dp))
                     } else {
                         vehicles.forEach { row ->
                             val p = row.split("\t")
                             val vid = p.getOrNull(0)?.toIntOrNull() ?: return@forEach
                             val name = p.getOrNull(1) ?: ""
                             val st = p.getOrNull(2) ?: ""
-                            Surface(shape = RoundedCornerShape(12.dp), color = Color(0x22FFFFFF), border = BorderStroke(1.dp, GlassBorder), modifier = Modifier.fillMaxWidth()) {
-                                Row(modifier = Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            val engineId = p.getOrNull(3)?.toIntOrNull() ?: -1
+                            Surface(shape = RoundedCornerShape(12.dp), color = Color(0x1EFFFFFF), border = BorderStroke(1.dp, GlassBorder), modifier = Modifier.fillMaxWidth()) {
+                                Row(modifier = Modifier.padding(9.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    if (engineId >= 0) {
+                                        EngineSpriteThumbnail(
+                                            engineId = engineId,
+                                            onGetEngineSprite = onGetEngineSprite,
+                                            modifier = Modifier.size(width = 72.dp, height = 30.dp)
+                                        )
+                                    }
                                     Column(modifier = Modifier.weight(1f)) {
-                                        Text(name, color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                                        Text(st, color = TextMuted, fontSize = 11.sp)
+                                        Text(name, color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(st, color = if (st == "Running") AccentEmerald else AccentAmber, fontSize = 11.sp)
                                     }
                                     ConfigChip(if (st == "Stopped") "Start" else "Stop", st == "Stopped") { onStartStop(vid); refresh++ }
                                     ConfigChip("Orders", false) { onOpenVehicle(vid) }
@@ -3798,26 +4203,47 @@ private fun ModernDepotSheet(
                         }
                     }
                 } else {
-                    engines.forEach { row ->
+                    filteredEngines.forEach { row ->
                         val p = row.split("\t")
                         val eid = p.getOrNull(0)?.toIntOrNull() ?: return@forEach
                         val name = p.getOrNull(1) ?: ""
                         val cost = p.getOrNull(2)?.toLongOrNull() ?: 0L
                         val speed = p.getOrNull(3) ?: "0"
                         val isWagon = p.getOrNull(4) == "1"
-                        Surface(shape = RoundedCornerShape(12.dp), color = Color(0x22FFFFFF), border = BorderStroke(1.dp, GlassBorder), modifier = Modifier.fillMaxWidth()) {
-                            Row(modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(name, color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                                    Text(if (isWagon) "Wagon • £$cost" else "Max $speed km/h • £$cost", color = TextMuted, fontSize = 11.sp)
+                        val specs = p.getOrNull(5) ?: ""
+                        Surface(shape = RoundedCornerShape(12.dp), color = Color(0x1EFFFFFF), border = BorderStroke(1.dp, GlassBorder), modifier = Modifier.fillMaxWidth()) {
+                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    EngineSpriteThumbnail(
+                                        engineId = eid,
+                                        onGetEngineSprite = onGetEngineSprite,
+                                        modifier = Modifier.size(width = 86.dp, height = 34.dp)
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(name, color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(
+                                            if (isWagon) "Wagon • Cost £$cost" else "Max $speed km/h • Cost £$cost",
+                                            color = AccentAmber,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                    Button(
+                                        onClick = { onBuy(depotTile, eid); tab = 0; refresh++ },
+                                        shape = RoundedCornerShape(10.dp),
+                                        colors = ButtonDefaults.buttonColors(containerColor = AccentEmerald),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                    ) {
+                                        Text("Buy", color = Color(0xFF022C22), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    }
                                 }
-                                Button(
-                                    onClick = { onBuy(depotTile, eid); tab = 0; refresh++ },
-                                    shape = RoundedCornerShape(10.dp),
-                                    colors = ButtonDefaults.buttonColors(containerColor = AccentEmerald),
-                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
-                                ) {
-                                    Text("Buy", color = Color(0xFF022C22), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                if (specs.isNotBlank()) {
+                                    Text(
+                                        specs,
+                                        color = TextMuted,
+                                        fontSize = 10.sp,
+                                        lineHeight = 13.sp
+                                    )
                                 }
                             }
                         }
@@ -3833,6 +4259,8 @@ private fun ModernVehicleSheet(
     vehicleId: Int,
     initialTab: Int,
     onGetDetails: (Int) -> List<String>,
+    onPreloadSprites: (Int) -> Unit,
+    onGetEngineSprite: (Int) -> IntArray?,
     onAction: (Int, Int) -> Unit,
     onGetStations: () -> List<String>,
     onAddOrder: (Int, Int) -> Unit,
@@ -3849,7 +4277,7 @@ private fun ModernVehicleSheet(
         mutableIntStateOf(if (initialTab == 2) 1 else if (initialTab == 3) 2 else 0)
     } // 0=Orders, 1=Refit, 2=Stats
     val rows = remember(vehicleId, refresh) { onGetDetails(vehicleId) }
-    val header = rows.firstOrNull()?.split("\t") ?: listOf("Vehicle", "Stopped", "0", "-1", "0", "0", "", "")
+    val header = rows.firstOrNull()?.split("\t") ?: listOf("Vehicle", "Stopped", "0", "-1", "0", "0", "", "", "-1")
     val name = header.getOrElse(0) { "Vehicle" }
     val status = header.getOrElse(1) { "Stopped" }
     val profit = header.getOrElse(2) { "0" }
@@ -3858,7 +4286,12 @@ private fun ModernVehicleSheet(
     val inDepot = header.getOrElse(5) { "0" } == "1"
     val cargoSummary = header.getOrElse(6) { "" }
     val statsStr = header.getOrElse(7) { "" }
+    val engineId = header.getOrElse(8) { "-1" }.toIntOrNull() ?: -1
     val orders = rows.drop(1)
+
+    LaunchedEffect(vType) {
+        onPreloadSprites(vType)
+    }
 
     var pickingStation by remember { mutableStateOf(false) }
     val stations = remember(pickingStation) { if (pickingStation) onGetStations() else emptyList() }
@@ -3869,10 +4302,17 @@ private fun ModernVehicleSheet(
         color = GlassBgElevated,
         border = BorderStroke(1.dp, AccentSky.copy(alpha = 0.45f)),
         shadowElevation = 20.dp,
-        modifier = Modifier.width(356.dp).fillMaxHeight().padding(4.dp)
+        modifier = Modifier.width(366.dp).fillMaxHeight().padding(4.dp)
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (engineId >= 0) {
+                    EngineSpriteThumbnail(
+                        engineId = engineId,
+                        onGetEngineSprite = onGetEngineSprite,
+                        modifier = Modifier.size(width = 64.dp, height = 28.dp)
+                    )
+                }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(name, color = TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text("$status • Profit: £$profit", color = if (status == "Running") AccentEmerald else AccentAmber, fontSize = 11.sp)
@@ -4422,16 +4862,16 @@ private fun ModernCompassSheet(
         shadowElevation = 22.dp,
         modifier = Modifier
             .widthIn(min = 440.dp, max = 600.dp)
-            .heightIn(max = 510.dp)
-            .padding(12.dp)
+            .fillMaxHeight()
+            .padding(8.dp)
     ) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Icon(Icons.Rounded.Explore, contentDescription = null, tint = AccentEmerald, modifier = Modifier.size(20.dp))
                     Column {
-                        Text("Cardinal Compass", color = TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                        Text("Guides you with a clean 8-way direction arrow", color = TextMuted, fontSize = 11.sp)
+                        Text("Direction Finder (Point A & B)", color = TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                        Text("Shows live off-screen arrows while you build manually — never lays track", color = TextMuted, fontSize = 11.sp)
                     }
                 }
                 IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) {
@@ -4658,8 +5098,11 @@ private fun ModernNewsBanner(
 
 @Composable
 private fun ModernSmallMapSheet(
+    highlightIndustryId: Int,
+    highlightChainLabel: String,
     onGetMinimapPixels: (Int, Int, Int) -> IntArray?,
     onJumpToFrac: (Float, Float) -> Unit,
+    onClearHighlight: () -> Unit,
     onDismiss: () -> Unit
 ) {
     var layer by remember { mutableIntStateOf(0) } // 0=Terrain, 1=Industries, 2=Transport
@@ -4667,7 +5110,7 @@ private fun ModernSmallMapSheet(
     val mapW = 192
     val mapH = 132
 
-    var raw by remember(layer) { mutableStateOf(onGetMinimapPixels(mapW, mapH, layer)) }
+    var raw by remember(layer, highlightIndustryId) { mutableStateOf(onGetMinimapPixels(mapW, mapH, layer)) }
     val imageBitmap = remember(raw) {
         val px = raw
         if (px != null && px.size >= mapW * mapH) {
@@ -4679,8 +5122,8 @@ private fun ModernSmallMapSheet(
     val vpX1 = raw?.getOrNull(mapW * mapH + 2)?.coerceIn(0, 1000) ?: 0
     val vpY1 = raw?.getOrNull(mapW * mapH + 3)?.coerceIn(0, 1000) ?: 0
 
-    LaunchedEffect(layer, tick) {
-        if (tick > 0) {
+    LaunchedEffect(layer, tick, highlightIndustryId) {
+        if (tick > 0 || highlightIndustryId >= 0) {
             kotlinx.coroutines.delay(140)
             raw = onGetMinimapPixels(mapW, mapH, layer)
         }
@@ -4689,10 +5132,10 @@ private fun ModernSmallMapSheet(
     Surface(
         shape = RoundedCornerShape(18.dp),
         color = GlassBgElevated,
-        border = BorderStroke(1.dp, AccentSky.copy(alpha = 0.45f)),
+        border = BorderStroke(1.dp, if (highlightIndustryId >= 0) AccentProvider.copy(alpha = 0.65f) else AccentSky.copy(alpha = 0.45f)),
         shadowElevation = 20.dp,
         modifier = Modifier
-            .width(360.dp)
+            .width(368.dp)
             .fillMaxHeight()
             .padding(4.dp)
     ) {
@@ -4704,6 +5147,35 @@ private fun ModernSmallMapSheet(
                 }
                 IconButton(onClick = onDismiss, modifier = Modifier.size(26.dp)) {
                     Icon(Icons.Rounded.Close, contentDescription = "Close", tint = TextMuted, modifier = Modifier.size(16.dp))
+                }
+            }
+
+            if (highlightIndustryId >= 0) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = AccentProvider.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, AccentProvider.copy(alpha = 0.45f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            highlightChainLabel.ifBlank { "Supply Chain Active" },
+                            color = TextPrimary,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Surface(
+                            onClick = onClearHighlight,
+                            shape = CircleShape,
+                            color = Color(0x28FFFFFF),
+                            border = BorderStroke(1.dp, GlassBorder)
+                        ) {
+                            Text("Clear", color = AccentProvider, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp))
+                        }
+                    }
                 }
             }
 
@@ -4765,11 +5237,19 @@ private fun ModernSmallMapSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                MapLegendDot("Town", AccentAmber)
-                MapLegendDot("Industry", AccentCoral)
-                MapLegendDot("Station", AccentSky)
-                MapLegendDot("Rail", TextPrimary)
-                MapLegendDot("Water", Color(0xFF3B82F6))
+                if (highlightIndustryId >= 0) {
+                    MapLegendDot("Provider", AccentProvider)
+                    MapLegendDot("Receiver", AccentReceiver)
+                    MapLegendDot("Station", AccentSky)
+                    MapLegendDot("Town", AccentAmber)
+                    MapLegendDot("Rail", TextPrimary)
+                } else {
+                    MapLegendDot("Town", AccentAmber)
+                    MapLegendDot("Industry", AccentCoral)
+                    MapLegendDot("Station", AccentSky)
+                    MapLegendDot("Rail", TextPrimary)
+                    MapLegendDot("Water", Color(0xFF3B82F6))
+                }
             }
         }
     }

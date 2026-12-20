@@ -151,6 +151,11 @@ class MainActivity : SDLActivity(), LifecycleOwner, SavedStateRegistryOwner {
     private external fun nativeModifyVehicleOrder(vehId: Int, orderIdx: Int, field: Int, value: Int)
     private external fun nativeGetVehicleRefitOptions(vehId: Int): Array<String>?
     private external fun nativeRefitVehicle(vehId: Int, cargo: Int, subtype: Int)
+    private external fun nativeHighlightIndustryChain(id: Int)
+    private external fun nativeGetHighlightChainLabel(): String?
+    private external fun nativeGetIndustryChain(id: Int): Array<String>?
+    private external fun nativePreloadEngineSprites(type: Int)
+    private external fun nativeGetEngineSprite(engineId: Int): IntArray?
 
     override fun onCreate(savedInstanceState: Bundle?) {
         savedStateRegistryController.performRestore(savedInstanceState)
@@ -227,7 +232,7 @@ class MainActivity : SDLActivity(), LifecycleOwner, SavedStateRegistryOwner {
                         } catch (_: UnsatisfiedLinkError) {
                             null
                         }
-                        if (raw != null && raw.size >= 48) {
+                        if (raw != null && raw.size >= 53) {
                             val confirmPending = raw[10] != 0L
                             val confirmTexts = if (confirmPending) {
                                 try { nativeGetConfirmText() } catch (_: UnsatisfiedLinkError) { null }
@@ -258,6 +263,10 @@ class MainActivity : SDLActivity(), LifecycleOwner, SavedStateRegistryOwner {
                             val previewFlags = raw[41].toInt()
                             val previewLabel = if (previewMode > 0) {
                                 try { nativeGetPreviewLabel() ?: "" } catch (_: UnsatisfiedLinkError) { "" }
+                            } else ""
+                            val highlightIndId = raw[52].toInt()
+                            val highlightChainLabel = if (highlightIndId >= 0) {
+                                try { nativeGetHighlightChainLabel() ?: "" } catch (_: UnsatisfiedLinkError) { "" }
                             } else ""
 
                             hudState = HudState(
@@ -325,7 +334,13 @@ class MainActivity : SDLActivity(), LifecycleOwner, SavedStateRegistryOwner {
                                 hudSheetRequest = raw[44].toInt(),
                                 vehicleTabRequest = raw[45].toInt(),
                                 orderPickVehicleId = raw[46].toInt(),
-                                stationConfigPacked = raw[47].toInt()
+                                stationConfigPacked = raw[47].toInt(),
+                                compassAPacked = raw[48].toInt(),
+                                compassBPacked = raw[49].toInt(),
+                                compassATile = raw[50].toInt(),
+                                compassBTile = raw[51].toInt(),
+                                highlightIndustryId = highlightIndId,
+                                highlightChainLabel = highlightChainLabel
                             )
                         }
                         delay(150)
@@ -625,6 +640,18 @@ class MainActivity : SDLActivity(), LifecycleOwner, SavedStateRegistryOwner {
                     },
                     onRefitVehicle = { vid, cargo, subtype ->
                         try { nativeRefitVehicle(vid, cargo, subtype) } catch (_: UnsatisfiedLinkError) {}
+                    },
+                    onHighlightIndustryChain = { indId ->
+                        try { nativeHighlightIndustryChain(indId) } catch (_: UnsatisfiedLinkError) {}
+                    },
+                    onGetIndustryChain = { indId ->
+                        try { nativeGetIndustryChain(indId)?.toList() ?: emptyList() } catch (_: UnsatisfiedLinkError) { emptyList() }
+                    },
+                    onPreloadEngineSprites = { type ->
+                        try { nativePreloadEngineSprites(type) } catch (_: UnsatisfiedLinkError) {}
+                    },
+                    onGetEngineSprite = { eid ->
+                        try { nativeGetEngineSprite(eid) } catch (_: UnsatisfiedLinkError) { null }
                     }
                 )
             }

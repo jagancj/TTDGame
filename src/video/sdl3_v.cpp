@@ -577,9 +577,17 @@ bool VideoDriver_SDL_Base::PollEvent()
 			if (this->touch_state.points.size() >= 2) {
 				/* Cancel active single-finger dragging/panning upon second finger touch. */
 				if (this->touch_state.is_dragging) {
+#ifdef __ANDROID__
+					extern void AndroidClearHeldDragPreview();
+					extern void AndroidSetHoldDragSizing(bool hold);
+					AndroidSetHoldDragSizing(true);
+#endif
 					_input_pressed.Reset({ControlInput::Left, ControlInput::Right});
 					_input_clicked.Reset({ControlInput::Left, ControlInput::Right});
 					HandleMouseEvents();
+#ifdef __ANDROID__
+					AndroidClearHeldDragPreview();
+#endif
 					this->touch_state.is_dragging = false;
 				}
 				this->touch_state.is_panning = false;
@@ -665,7 +673,8 @@ bool VideoDriver_SDL_Base::PollEvent()
 				if (!this->touch_state.is_dragging && !this->touch_state.is_panning && !this->touch_state.is_list_scrolling && dist > drag_threshold) {
 #ifdef __ANDROID__
 					extern bool AndroidUsePaintDragMode();
-					bool always_pan = this->touch_state.started_on_map && (_thd.place_mode == HT_NONE || !AndroidUsePaintDragMode());
+					extern bool AndroidCurrentToolUsesDrag();
+					bool always_pan = this->touch_state.started_on_map && (_thd.place_mode == HT_NONE || !AndroidUsePaintDragMode() || !AndroidCurrentToolUsesDrag());
 #else
 					bool always_pan = this->touch_state.started_on_map && _thd.place_mode == HT_NONE;
 #endif
@@ -679,6 +688,12 @@ bool VideoDriver_SDL_Base::PollEvent()
 						this->touch_state.accumulated_scroll_y = static_cast<float>(y - pt.start_y);
 					} else {
 						/* Left-button drag (build tool placement, scrollbar, or window drag). */
+#ifdef __ANDROID__
+						if (this->touch_state.started_on_map) {
+							extern void AndroidClearHeldDragPreview();
+							AndroidClearHeldDragPreview();
+						}
+#endif
 						this->touch_state.is_dragging = true;
 						int start_eff_y = get_effective_y(pt.start_y);
 						_cursor.UpdateCursorPosition(pt.start_x, start_eff_y);
@@ -751,9 +766,29 @@ bool VideoDriver_SDL_Base::PollEvent()
 					_input_clicked.Reset(ControlInput::Left);
 					HandleMouseEvents();
 				} else if (this->touch_state.is_dragging) {
+#ifdef __ANDROID__
+					extern bool AndroidUsePaintDragMode();
+					extern bool AndroidCurrentToolUsesDrag();
+					extern void AndroidSetHoldDragSizing(bool hold);
+					extern void AndroidFinalizeDragPreview();
+					extern void AndroidClearHeldDragPreview();
+					bool hold_drag_preview = (this->touch_state.started_on_map && AndroidUsePaintDragMode() && AndroidCurrentToolUsesDrag());
+					if (hold_drag_preview) {
+						AndroidSetHoldDragSizing(true);
+					}
+#endif
 					_input_pressed.Reset(ControlInput::Left);
 					_input_clicked.Reset(ControlInput::Left);
 					HandleMouseEvents();
+#ifdef __ANDROID__
+					if (hold_drag_preview) {
+						if (ev.type == SDL_EVENT_FINGER_CANCELED) {
+							AndroidClearHeldDragPreview();
+						} else {
+							AndroidFinalizeDragPreview();
+						}
+					}
+#endif
 					this->touch_state.is_dragging = false;
 				}
 				this->touch_state.RemovePoint(ev.tfinger.fingerID);
@@ -997,8 +1032,8 @@ void VideoDriver_SDL_Base::InputLoop()
 
 	if (old_ctrl_pressed != IsCtrlPressed()) HandleCtrlChanged();
 
-	/* Trigger immediate long-press right-click (tooltips, query, cancel) when holding still. */
-	if (this->touch_state.points.size() == 1 && !this->touch_state.is_multi_touch &&
+	/* Trigger immediate long-press right-click (tooltips, query) when not actively placing with a build tool. */
+	if (_thd.place_mode == HT_NONE && this->touch_state.points.size() == 1 && !this->touch_state.is_multi_touch &&
 			!this->touch_state.is_dragging && !this->touch_state.is_panning &&
 			!this->touch_state.is_list_scrolling && !this->touch_state.long_press_fired) {
 		const auto &pt = this->touch_state.points[0];

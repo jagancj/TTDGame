@@ -10,7 +10,7 @@
 #---------------------------------------------------------------------------
 DOXYFILE_ENCODING      = UTF-8
 PROJECT_NAME           = "OpenTTD AI API"
-PROJECT_NUMBER         = 20261127-upgradev2-ma743c5668b
+PROJECT_NUMBER         = 20261205-upgradev2-md4bee73d90
 PROJECT_BRIEF          =
 PROJECT_LOGO           =
 OUTPUT_DIRECTORY       = D:/Games/TTDGame/android/app/.cxx/Release/b422o2r6/arm64-v8a/docs/ai-api/

@@ -38,6 +38,7 @@
 #include "../../depot_map.h"
 #include "../../engine_base.h"
 #include "../../engine_func.h"
+#include "../../engine_gui.h"
 #include "../../order_base.h"
 #include "../../order_cmd.h"
 #include "../../bridge.h"
@@ -50,6 +51,7 @@
 #include "../../town.h"
 #include "../../town_cmd.h"
 #include "../../industry.h"
+#include "../../industry_map.h"
 #include "../../cargotype.h"
 #include "../../widgets/rail_widget.h"
 #include "../../widgets/road_widget.h"
@@ -66,18 +68,24 @@
 #include "../../misc_cmd.h"
 #include "../../genworld.h"
 #include "../../core/random_func.hpp"
+#include "../../core/backup_type.hpp"
+#include "../../zoom_func.h"
 #include "../../settings_type.h"
 #include "../../network/network_content.h"
 #include "../../network/network_content_gui.h"
 #include "../../video/video_driver.hpp"
+#include "../../blitter/factory.hpp"
 
 #include <jni.h>
 #include <android/log.h>
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cctype>
 #include <cmath>
 #include <mutex>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "../../safeguards.h"
@@ -162,7 +170,31 @@ bool HasOpenDialogWindow()
 }
 
 std::mutex g_hud_mutex;
-std::array<jlong, 48> g_hud_state{};
+std::array<jlong, 53> g_hud_state{};
+
+struct IndustryHighlightMarker {
+	uint16_t id;
+	uint tx;
+	uint ty;
+	uint8_t role; // 1 = Provider, 2 = Receiver
+};
+
+std::mutex g_ind_hl_mutex;
+std::atomic<int> g_highlight_industry_id{-1};
+std::unordered_set<uint16_t> g_highlight_providers;
+std::unordered_set<uint16_t> g_highlight_receivers;
+std::vector<IndustryHighlightMarker> g_highlight_markers;
+std::string g_highlight_chain_label;
+
+struct CachedEngineSprite {
+	int width = 0;
+	int height = 0;
+	std::vector<jint> argb;
+};
+
+std::mutex g_sprite_cache_mutex;
+int g_sprite_cache_company = -1;
+std::unordered_map<uint16_t, CachedEngineSprite> g_sprite_cache;
 bool g_confirm_active = false;
 std::string g_confirm_caption;
 std::string g_confirm_message;
@@ -225,8 +257,9 @@ int g_hud_sheet_request = 0; // 1=Trains, 2=Road, 3=Ships, 4=Air, 5=Stations, 6=
 int g_vehicle_tab_request = 0; // 0=Overview, 1=Orders, 2=Refit, 3=Details
 int g_order_pick_vehicle_id = -1;
 
-/* Always-Pan + Tap-to-Preview state */
+/* Pan-by-default vs Draw-to-Preview state (default false = 1-finger pans safely until Draw is toggled) */
 bool g_touch_paint_drag_mode = false;
+bool g_preview_hold_drag_sizing = false;
 int g_preview_mode = 0; // 0=none, 1=stamp, 2=lineA, 3=lineB
 int g_preview_tile_a = -1;
 int g_preview_tile_b = -1;
@@ -304,30 +337,9 @@ int ComputeIsoCardinalDir(int head_idx, int target_idx)
 	return static_cast<int>((deg + 22.5) / 45.0) % 8;
 }
 
-bool IsTileNearOrConnectedTarget(int built_idx, int target_idx)
-{
-	if (built_idx < 0 || target_idx < 0) return false;
-	TileIndex b(static_cast<uint32_t>(built_idx));
-	TileIndex t(static_cast<uint32_t>(target_idx));
-	if (!IsValidTile(b) || !IsValidTile(t)) return false;
-	if (DistanceManhattan(b, t) <= 2) return true;
-	if (IsTileType(b, TileType::Station) && IsTileType(t, TileType::Station) && GetStationIndex(b) == GetStationIndex(t)) return true;
-	if (IsTileType(t, TileType::Industry)) {
-		const Industry *ind = Industry::GetByTile(t);
-		if (ind != nullptr && ind->location.Contains(b)) return true;
-	}
-	return false;
-}
-
 void UpdateCompassProgress(uint32_t t1, uint32_t t2)
 {
 	if (!g_compass_active || g_compass_target_tile < 0) return;
-	if (IsTileNearOrConnectedTarget(static_cast<int>(t1), g_compass_target_tile) ||
-			IsTileNearOrConnectedTarget(static_cast<int>(t2), g_compass_target_tile)) {
-		g_compass_active = false;
-		g_compass_pick_mode = 0;
-		return;
-	}
 	TileIndex target(static_cast<uint32_t>(g_compass_target_tile));
 	TileIndex a(t1), b(t2);
 	uint d1 = IsValidTile(a) ? DistanceManhattan(a, target) : UINT_MAX;
@@ -430,6 +442,193 @@ void AndroidShowTownView(int town_id)
 	g_town_view_id = town_id;
 }
 
+int AndroidGetIndustryHighlightRole(uint16_t industry_id)
+{
+	if (g_highlight_industry_id.load(std::memory_order_relaxed) < 0) return 0;
+	std::lock_guard<std::mutex> lock(g_ind_hl_mutex);
+	if (g_highlight_providers.count(industry_id) != 0) return 1;
+	if (g_highlight_receivers.count(industry_id) != 0) return 2;
+	return 0;
+}
+
+static void RebuildIndustryHighlightOnMain(int ind_id)
+{
+	std::unordered_set<uint16_t> providers;
+	std::unordered_set<uint16_t> receivers;
+	std::vector<IndustryHighlightMarker> markers;
+	std::string label;
+	int active_id = -1;
+
+	if (ind_id >= 0 && Industry::IsValidID(static_cast<IndustryID>(ind_id))) {
+		const Industry *sel = Industry::Get(static_cast<IndustryID>(ind_id));
+		active_id = ind_id;
+
+		std::vector<CargoType> prod_cargos;
+		for (const auto &p : sel->produced) {
+			if (IsValidCargoType(p.cargo)) prod_cargos.push_back(p.cargo);
+		}
+		std::vector<CargoType> acc_cargos;
+		for (const auto &a : sel->accepted) {
+			if (IsValidCargoType(a.cargo)) acc_cargos.push_back(a.cargo);
+		}
+
+		std::vector<const Industry *> downstream;
+		std::vector<const Industry *> upstream;
+		for (const Industry *other : Industry::Iterate()) {
+			if (other->index == sel->index) continue;
+			bool takes_from_sel = false;
+			for (CargoType c : prod_cargos) {
+				if (other->IsCargoAccepted(c)) { takes_from_sel = true; break; }
+			}
+			if (takes_from_sel) downstream.push_back(other);
+
+			bool feeds_sel = false;
+			for (CargoType c : acc_cargos) {
+				if (other->IsCargoProduced(c)) { feeds_sel = true; break; }
+			}
+			if (feeds_sel) upstream.push_back(other);
+		}
+
+		auto add_marker = [&markers](const Industry *ind, uint8_t role) {
+			uint tx = TileX(ind->location.tile) + ind->location.w / 2;
+			uint ty = TileY(ind->location.tile) + ind->location.h / 2;
+			if (tx >= Map::SizeX()) tx = TileX(ind->location.tile);
+			if (ty >= Map::SizeY()) ty = TileY(ind->location.tile);
+			markers.push_back({ ind->index.base(), tx, ty, role });
+		};
+
+		if (!prod_cargos.empty() && !downstream.empty()) {
+			/* Selected is Provider -> highlight downstream Receivers */
+			providers.insert(sel->index.base());
+			add_marker(sel, 1);
+			for (const Industry *r : downstream) {
+				receivers.insert(r->index.base());
+				add_marker(r, 2);
+			}
+			std::string cname = GetString(CargoSpec::Get(prod_cargos[0])->name);
+			label = fmt::format("{}: {} (Provider) -> {} Receiver{}", cname, sel->GetCachedName(), downstream.size(), downstream.size() == 1 ? "" : "s");
+		} else if (!acc_cargos.empty() && !upstream.empty()) {
+			/* Selected is Receiver -> highlight upstream Providers */
+			receivers.insert(sel->index.base());
+			add_marker(sel, 2);
+			for (const Industry *p : upstream) {
+				providers.insert(p->index.base());
+				add_marker(p, 1);
+			}
+			std::string cname = GetString(CargoSpec::Get(acc_cargos[0])->name);
+			label = fmt::format("{}: {} Supplier{} -> {} (Receiver)", cname, upstream.size(), upstream.size() == 1 ? "" : "s", sel->GetCachedName());
+		} else if (!prod_cargos.empty()) {
+			providers.insert(sel->index.base());
+			add_marker(sel, 1);
+			std::string cname = GetString(CargoSpec::Get(prod_cargos[0])->name);
+			label = fmt::format("{}: {} (Provider -> Towns)", cname, sel->GetCachedName());
+		} else {
+			receivers.insert(sel->index.base());
+			add_marker(sel, 2);
+			label = fmt::format("{} (Receiver)", sel->GetCachedName());
+		}
+	}
+
+	{
+		std::lock_guard<std::mutex> lock(g_ind_hl_mutex);
+		g_highlight_providers = std::move(providers);
+		g_highlight_receivers = std::move(receivers);
+		g_highlight_markers = std::move(markers);
+		g_highlight_chain_label = std::move(label);
+		g_highlight_industry_id.store(active_id, std::memory_order_release);
+	}
+	MarkWholeScreenDirty();
+}
+
+static void RenderEngineSpriteOnMain(EngineID eid)
+{
+	if (!Engine::IsValidID(eid)) return;
+	Blitter *blitter = BlitterFactory::GetCurrentBlitter();
+	if (blitter == nullptr || blitter->GetScreenDepth() != 32) return;
+
+	int comp = static_cast<int>(_local_company.base());
+	{
+		std::lock_guard<std::mutex> lock(g_sprite_cache_mutex);
+		if (g_sprite_cache_company != comp) {
+			g_sprite_cache.clear();
+			g_sprite_cache_company = comp;
+		}
+		if (g_sprite_cache.count(eid.base()) != 0) return;
+	}
+
+	const uint32_t sentinel = 0x00131922u;
+	int w = Clamp(ScaleSpriteTrad(136), 96, 420);
+	int h = Clamp(ScaleSpriteTrad(46), 36, 160);
+	std::vector<uint32_t> buf(static_cast<size_t>(w * h), sentinel);
+
+	DrawPixelInfo off{};
+	off.dst_ptr = buf.data();
+	off.left = 0;
+	off.top = 0;
+	off.width = w;
+	off.height = h;
+	off.pitch = w;
+	off.zoom = ZoomLevel::Min;
+
+	Backup<bool> disable_anim(_screen_disable_anim, true);
+	Backup<DrawPixelInfo *> cur_dpi(_cur_dpi, &off);
+	DrawVehicleEngine(4, w - 5, w / 2, h / 2, eid, GetEnginePalette(eid, _local_company), EngineImageType::Purchase);
+	cur_dpi.Restore();
+	disable_anim.Restore();
+
+	int min_x = w, max_x = -1, min_y = h, max_y = -1;
+	for (int py = 0; py < h; py++) {
+		const uint32_t *row = &buf[static_cast<size_t>(py * w)];
+		for (int px = 0; px < w; px++) {
+			if ((row[px] & 0xFF000000u) != 0 || row[px] != sentinel) {
+				if (px < min_x) min_x = px;
+				if (px > max_x) max_x = px;
+				if (py < min_y) min_y = py;
+				if (py > max_y) max_y = py;
+			}
+		}
+	}
+	if (max_x < min_x || max_y < min_y) return;
+
+	min_x = std::max(0, min_x - 2);
+	min_y = std::max(0, min_y - 2);
+	max_x = std::min(w - 1, max_x + 2);
+	max_y = std::min(h - 1, max_y + 2);
+	int cw = max_x - min_x + 1;
+	int ch = max_y - min_y + 1;
+
+	CachedEngineSprite entry;
+	entry.width = cw;
+	entry.height = ch;
+	entry.argb.resize(static_cast<size_t>(cw * ch));
+	for (int py = 0; py < ch; py++) {
+		const uint32_t *src_row = &buf[static_cast<size_t>((min_y + py) * w + min_x)];
+		jint *dst_row = &entry.argb[static_cast<size_t>(py * cw)];
+		for (int px = 0; px < cw; px++) {
+			uint32_t v = src_row[px];
+			dst_row[px] = (v == sentinel) ? 0 : static_cast<jint>(v | 0xFF000000u);
+		}
+	}
+
+	std::lock_guard<std::mutex> lock(g_sprite_cache_mutex);
+	if (g_sprite_cache_company == comp) {
+		g_sprite_cache.emplace(eid.base(), std::move(entry));
+	}
+}
+
+static void CacheEngineSpritesForType(VehicleType vt)
+{
+	for (const Engine *e : Engine::IterateType(vt)) {
+		if (!IsEngineBuildable(e->index, vt, _local_company)) continue;
+		RenderEngineSpriteOnMain(e->index);
+	}
+	for (const Vehicle *v : Vehicle::Iterate()) {
+		if (v->owner == _local_company && v->type == vt && Engine::IsValidID(v->engine_type)) {
+			RenderEngineSpriteOnMain(v->engine_type);
+		}
+	}
+}
+
 void AndroidShowIndustryView(int industry_id)
 {
 	std::lock_guard<std::mutex> lock(g_hud_mutex);
@@ -438,6 +637,7 @@ void AndroidShowIndustryView(int industry_id)
 
 void AndroidShowDepot(int tile, int type, bool open_buy)
 {
+	CacheEngineSpritesForType(static_cast<VehicleType>(Clamp(type & 0x3, 0, 3)));
 	std::lock_guard<std::mutex> lock(g_hud_mutex);
 	g_depot_tile = tile;
 	g_depot_type = (type & 0x3) | (open_buy ? 8 : 0);
@@ -445,6 +645,10 @@ void AndroidShowDepot(int tile, int type, bool open_buy)
 
 void AndroidShowVehicleView(int vehicle_id)
 {
+	if (Vehicle::IsValidID(static_cast<VehicleID>(vehicle_id))) {
+		const Vehicle *v = Vehicle::Get(static_cast<VehicleID>(vehicle_id));
+		if (Engine::IsValidID(v->engine_type)) RenderEngineSpriteOnMain(v->engine_type);
+	}
 	std::lock_guard<std::mutex> lock(g_hud_mutex);
 	g_vehicle_tab_request = 0;
 	g_vehicle_view_id = vehicle_id;
@@ -465,6 +669,9 @@ void AndroidShowSmallMap()
 
 void AndroidOpenHudSheet(int sheet_id)
 {
+	if (sheet_id >= 1 && sheet_id <= 4) {
+		CacheEngineSpritesForType(static_cast<VehicleType>(sheet_id - 1));
+	}
 	std::lock_guard<std::mutex> lock(g_hud_mutex);
 	g_hud_sheet_request = sheet_id;
 }
@@ -494,6 +701,7 @@ void AndroidShowNews(std::string headline)
 }
 
 extern Point AndroidScreenToWorldPt(int sx, int sy);
+extern void AndroidComputeScreenTargetVector(TileIndex tile, int *out_deg, int *out_dist, bool *out_on_screen);
 extern void AndroidInvokePlaceObject();
 extern void AndroidCommitSizingPreview();
 
@@ -514,12 +722,7 @@ void AndroidRefreshPreviewEstimate()
 	int64_t cost = -1;
 	bool valid = true;
 	std::string lbl;
-	if (two_pt && g_preview_mode == 2) {
-		/* First anchor (Point A) selected; wait cleanly for Point B without premature single-tile errors */
-		lbl = "Point A Selected";
-		valid = true;
-		cost = -1;
-	} else if (cb != nullptr && g_preview_tile_a >= 0) {
+	if (cb != nullptr && g_preview_tile_a >= 0) {
 		TileIndex ta(static_cast<uint32_t>(g_preview_tile_a));
 		TileIndex tb = (g_preview_tile_b >= 0) ? TileIndex(static_cast<uint32_t>(g_preview_tile_b)) : ta;
 		lbl = cb->AndroidDescribePreview(ta, tb, &cost, &valid);
@@ -537,14 +740,57 @@ bool AndroidUsePaintDragMode()
 	return g_touch_paint_drag_mode;
 }
 
+bool AndroidCurrentToolUsesDrag()
+{
+	Window *cb = _thd.GetCallbackWnd();
+	return cb != nullptr && cb->AndroidUsesTwoPointSizing();
+}
+
 bool AndroidIsTapPreviewSizing()
 {
-	return !g_touch_paint_drag_mode && g_preview_mode >= 2;
+	return g_preview_hold_drag_sizing || (g_preview_mode == 3 && _special_mouse_mode == SpecialMouseMode::Sizing);
+}
+
+void AndroidClearHeldDragPreview()
+{
+	if (_special_mouse_mode == SpecialMouseMode::Sizing) {
+		_special_mouse_mode = SpecialMouseMode::None;
+		HighLightStyle others = _thd.place_mode & ~(HT_DRAG_MASK | HT_DIR_MASK);
+		if ((_thd.next_drawstyle & HT_DRAG_MASK) == HT_RECT) _thd.place_mode = HT_RECT | others;
+		else if (_thd.select_method & VPM_SIGNALDIRS) _thd.place_mode = HT_RECT | others;
+		else if (_thd.select_method & VPM_RAILDIRS) _thd.place_mode = (_thd.select_method & ~VPM_RAILDIRS) ? _thd.next_drawstyle : (HT_RAIL | others);
+		else _thd.place_mode = HT_POINT | others;
+		SetTileSelectSize(1, 1);
+	}
+	std::lock_guard<std::mutex> lock(g_hud_mutex);
+	g_preview_hold_drag_sizing = false;
+	g_preview_mode = 0;
+	g_preview_tile_a = -1;
+	g_preview_tile_b = -1;
+	g_preview_cost = -1;
+	g_preview_label.clear();
+}
+
+void AndroidSetHoldDragSizing(bool hold)
+{
+	g_preview_hold_drag_sizing = hold;
+}
+
+void AndroidFinalizeDragPreview()
+{
+	g_preview_hold_drag_sizing = false;
+	if (_thd.place_mode != HT_NONE && _special_mouse_mode == SpecialMouseMode::Sizing) {
+		g_preview_tile_a = static_cast<int>(TileVirtXY(_thd.selstart.x, _thd.selstart.y).base());
+		g_preview_tile_b = static_cast<int>(TileVirtXY(_thd.selend.x, _thd.selend.y).base());
+		g_preview_mode = 3;
+		UpdateTileSelection();
+		AndroidRefreshPreviewEstimate();
+	}
 }
 
 bool AndroidGetLockedPreviewPoint(Point *out_pt, bool *out_suppress)
 {
-	if (!g_touch_paint_drag_mode && _thd.place_mode != HT_NONE) {
+	if (_thd.place_mode != HT_NONE && (!g_touch_paint_drag_mode || !AndroidCurrentToolUsesDrag())) {
 		if (g_preview_mode == 1) {
 			if (out_pt != nullptr) *out_pt = g_preview_world_pt;
 			return true;
@@ -560,6 +806,10 @@ bool AndroidGetLockedPreviewPoint(Point *out_pt, bool *out_suppress)
 void AndroidOnSetObjectToPlace([[maybe_unused]] HighLightStyle mode)
 {
 	std::lock_guard<std::mutex> lock(g_hud_mutex);
+	if (mode == HT_NONE) {
+		g_touch_paint_drag_mode = false;
+	}
+	g_preview_hold_drag_sizing = false;
 	g_preview_mode = 0;
 	g_preview_tile_a = -1;
 	g_preview_tile_b = -1;
@@ -622,65 +872,29 @@ bool AndroidOrderPickHandleMapTap(int sx, int sy)
 
 bool AndroidPreviewHandleMapTap(int sx, int sy)
 {
-	if (g_touch_paint_drag_mode || _thd.place_mode == HT_NONE) return false;
+	if (_thd.place_mode == HT_NONE) return false;
+
+	Window *cb = _thd.GetCallbackWnd();
+	bool two_point = (cb != nullptr && cb->AndroidUsesTwoPointSizing());
+	if (two_point) {
+		/* Prevent accidental false-touch builds on single taps; drag to highlight track/road preview and tap Build */
+		return true;
+	}
 
 	Point pt = AndroidScreenToWorldPt(sx, sy);
 	if (pt.x == -1) return false;
 	TileIndex tile = TileVirtXY(pt.x, pt.y);
 	if (!IsValidTile(tile)) return false;
 
-	Window *cb = _thd.GetCallbackWnd();
-	bool two_point = (cb != nullptr && cb->AndroidUsesTwoPointSizing());
-
-	if (!two_point) {
-		g_preview_world_pt = pt;
-		g_preview_tile_a = static_cast<int>(tile.base());
-		g_preview_tile_b = g_preview_tile_a;
-		g_preview_mode = 1;
-		_cursor.UpdateCursorPosition(sx, sy);
-		UpdateTileSelection();
-		if (_special_mouse_mode == SpecialMouseMode::Presize && cb != nullptr) {
-			cb->OnPlacePresize(pt, tile);
-		}
-		AndroidRefreshPreviewEstimate();
-		return true;
-	}
-
-	if (g_preview_mode < 2 || _special_mouse_mode != SpecialMouseMode::Sizing) {
-		g_preview_world_pt = pt;
-		g_preview_mode = 1;
-		_cursor.UpdateCursorPosition(sx, sy);
-		AndroidInvokePlaceObject();
-		if (_special_mouse_mode == SpecialMouseMode::Sizing) {
-			g_preview_mode = 2;
-			g_preview_tile_a = static_cast<int>(TileVirtXY(_thd.selstart.x, _thd.selstart.y).base());
-			g_preview_tile_b = g_preview_tile_a;
-			if (cb != nullptr) cb->OnPlaceDrag(_thd.select_method, _thd.select_proc, pt);
-			if (_thd.select_method & (VPM_RAILDIRS | VPM_SIGNALDIRS)) {
-				/* Keep a bright 1x1 square marker visible on Point A until Point B is tapped */
-				_thd.next_drawstyle = HT_RECT;
-				_thd.selend.x = _thd.selstart.x;
-				_thd.selend.y = _thd.selstart.y;
-			}
-			UpdateTileSelection();
-			AndroidRefreshPreviewEstimate();
-		} else {
-			g_preview_mode = 0;
-			AndroidRefreshPreviewEstimate();
-		}
-		return true;
-	}
-
-	/* Second tap (or repositioning End Point B) in 2-Point Sizing mode */
-	if ((_thd.next_drawstyle & HT_DRAG_MASK) == HT_POINT) {
-		pt.x += TILE_SIZE / 2;
-		pt.y += TILE_SIZE / 2;
-	}
+	g_preview_world_pt = pt;
+	g_preview_tile_a = static_cast<int>(tile.base());
+	g_preview_tile_b = g_preview_tile_a;
+	g_preview_mode = 1;
 	_cursor.UpdateCursorPosition(sx, sy);
-	if (cb != nullptr) cb->OnPlaceDrag(_thd.select_method, _thd.select_proc, pt);
 	UpdateTileSelection();
-	g_preview_mode = 3;
-	g_preview_tile_b = static_cast<int>(TileVirtXY(_thd.selend.x, _thd.selend.y).base());
+	if (_special_mouse_mode == SpecialMouseMode::Presize && cb != nullptr) {
+		cb->OnPlacePresize(pt, tile);
+	}
 	AndroidRefreshPreviewEstimate();
 	return true;
 }
@@ -739,18 +953,20 @@ bool AndroidCompassHandleMapTap(int x, int y)
 		g_compass_b_label = DescribeCompassTile(g_compass_b_tile);
 		g_compass_pick_mode = 0;
 	}
-	if (g_compass_a_tile >= 0 && g_compass_b_tile >= 0) {
-		g_compass_head_tile = g_compass_swapped ? g_compass_b_tile : g_compass_a_tile;
-		g_compass_target_tile = g_compass_swapped ? g_compass_a_tile : g_compass_b_tile;
-		g_compass_dir = ComputeIsoCardinalDir(g_compass_head_tile, g_compass_target_tile);
-		g_compass_active = !IsTileNearOrConnectedTarget(g_compass_head_tile, g_compass_target_tile);
+	if (g_compass_a_tile >= 0 || g_compass_b_tile >= 0) {
+		if (g_compass_a_tile >= 0 && g_compass_b_tile >= 0) {
+			g_compass_head_tile = g_compass_swapped ? g_compass_b_tile : g_compass_a_tile;
+			g_compass_target_tile = g_compass_swapped ? g_compass_a_tile : g_compass_b_tile;
+			g_compass_dir = ComputeIsoCardinalDir(g_compass_head_tile, g_compass_target_tile);
+		}
+		g_compass_active = true;
 	}
 	return true;
 }
 
 void AndroidUpdateHudSnapshot()
 {
-	std::array<jlong, 48> state{};
+	std::array<jlong, 53> state{};
 	state[0] = static_cast<jlong>(_game_mode);
 	state[1] = _pause_mode.Any() ? 1 : 0;
 	state[2] = (_game_speed != 100) ? 1 : 0;
@@ -861,6 +1077,21 @@ void AndroidUpdateHudSnapshot()
 			st_packed |= (rdir << 9) | (rcov << 12);
 		}
 		state[47] = st_packed;
+
+		auto pack_compass_vec = [](int tile_idx) -> jlong {
+			if (tile_idx < 0 || !IsValidTile(static_cast<uint32_t>(tile_idx))) return 0;
+			int deg = 0, dist = 0;
+			bool on_screen = false;
+			AndroidComputeScreenTargetVector(TileIndex(static_cast<uint32_t>(tile_idx)), &deg, &dist, &on_screen);
+			return 1LL | (on_screen ? 2LL : 0LL) | (static_cast<jlong>(deg & 0x1FF) << 2) | (static_cast<jlong>(Clamp(dist, 0, 65535)) << 11);
+		};
+		state[48] = pack_compass_vec(g_compass_a_tile);
+		state[49] = pack_compass_vec(g_compass_b_tile);
+		state[50] = static_cast<jlong>(g_compass_a_tile);
+		state[51] = static_cast<jlong>(g_compass_b_tile);
+		state[52] = static_cast<jlong>(g_highlight_industry_id.load(std::memory_order_relaxed));
+		g_compass_active = (g_compass_a_tile >= 0 || g_compass_b_tile >= 0);
+		state[36] = g_compass_active ? 1 : 0;
 		g_hud_state = state;
 	}
 
@@ -898,16 +1129,16 @@ void AndroidUpdateHudSnapshot()
 extern "C" JNIEXPORT jlongArray JNICALL
 Java_org_openttd_openttd_MainActivity_nativeGetHudState(JNIEnv *env, jobject /* thiz */)
 {
-	/* Packed state: 48 longs */
-	std::array<jlong, 48> state{};
+	/* Packed state: 53 longs */
+	std::array<jlong, 53> state{};
 	{
 		std::lock_guard<std::mutex> lock(g_hud_mutex);
 		state = g_hud_state;
 	}
 
-	jlongArray arr = env->NewLongArray(48);
+	jlongArray arr = env->NewLongArray(53);
 	if (arr != nullptr) {
-		env->SetLongArrayRegion(arr, 0, 48, state.data());
+		env->SetLongArrayRegion(arr, 0, 53, state.data());
 	}
 	return arr;
 }
@@ -1003,6 +1234,9 @@ Java_org_openttd_openttd_MainActivity_nativeSelectBuildTool(JNIEnv * /* env */, 
 		if (w != nullptr && widget_id >= 0) {
 			bool is_modifier = (category == 0 && widget_id == 13) ||
 					((category == 1 || category == 2) && (widget_id == 12 || widget_id == 9));
+			if (!is_modifier) {
+				g_touch_paint_drag_mode = false;
+			}
 			if (is_modifier || !w->IsWidgetLowered(widget_id) || _thd.place_mode == HT_NONE) {
 				w->OnClick({0, 0}, widget_id, 1);
 			}
@@ -1597,7 +1831,7 @@ Java_org_openttd_openttd_MainActivity_nativeGetFleet(JNIEnv *env, jobject /* thi
 	if (type == 4) {
 		for (const Station *st : Station::Iterate()) {
 			if (st->owner != _local_company) continue;
-			rows.push_back(fmt::format("{}\t{}\tStation\t0\t{}",
+			rows.push_back(fmt::format("{}\t{}\tStation\t0\t{}\t-1",
 				st->index.base(),
 				st->GetCachedName(),
 				st->xy.base()));
@@ -1609,12 +1843,13 @@ Java_org_openttd_openttd_MainActivity_nativeGetFleet(JNIEnv *env, jobject /* thi
 			std::string status = v->vehstatus.Test(VehState::Crashed) ? "Crashed"
 				: (v->vehstatus.Test(VehState::Stopped) ? "Stopped" : "Running");
 			std::string vname = v->name.empty() ? fmt::format("#{}", v->unitnumber) : v->name;
-			rows.push_back(fmt::format("{}\t{}\t{}\t{}\t{}",
+			rows.push_back(fmt::format("{}\t{}\t{}\t{}\t{}\t{}",
 				v->index.base(),
 				vname,
 				status,
 				static_cast<int64_t>(v->GetDisplayProfitThisYear()),
-				v->tile.base()));
+				v->tile.base(),
+				Engine::IsValidID(v->engine_type) ? static_cast<int>(v->engine_type.base()) : -1));
 		}
 	}
 	jclass str_cls = env->FindClass("java/lang/String");
@@ -1879,7 +2114,7 @@ Java_org_openttd_openttd_MainActivity_nativeCloseIndustryView(JNIEnv * /* env */
 extern "C" JNIEXPORT jobjectArray JNICALL
 Java_org_openttd_openttd_MainActivity_nativeGetIndustryInfo(JNIEnv *env, jobject /* thiz */, jint id)
 {
-	std::vector<std::string> fields(3, "");
+	std::vector<std::string> fields(5, "");
 	if (Industry::IsValidID(static_cast<IndustryID>(id))) {
 		const Industry *ind = Industry::Get(static_cast<IndustryID>(id));
 		fields[0] = ind->GetCachedName();
@@ -1890,12 +2125,85 @@ Java_org_openttd_openttd_MainActivity_nativeGetIndustryInfo(JNIEnv *env, jobject
 			const CargoSpec *cs = CargoSpec::Get(p.cargo);
 			prod += fmt::format("{}: {}/mo", GetString(cs->name), p.history[LAST_MONTH].production);
 		}
-		fields[1] = prod.empty() ? "No cargo produced" : prod;
+		fields[1] = prod.empty() ? "None" : prod;
 		fields[2] = fmt::format("{}", ind->location.tile.base());
+		std::string acc;
+		for (const auto &a : ind->accepted) {
+			if (!IsValidCargoType(a.cargo)) continue;
+			if (!acc.empty()) acc += " • ";
+			const CargoSpec *cs = CargoSpec::Get(a.cargo);
+			acc += GetString(cs->name);
+		}
+		fields[3] = acc.empty() ? "None" : acc;
+		fields[4] = fmt::format("{}", AndroidGetIndustryHighlightRole(static_cast<uint16_t>(id)));
 	}
 	jclass str_cls = env->FindClass("java/lang/String");
-	jobjectArray arr = env->NewObjectArray(3, str_cls, nullptr);
-	for (size_t i = 0; i < 3; i++) env->SetObjectArrayElement(arr, static_cast<jsize>(i), env->NewStringUTF(fields[i].c_str()));
+	jobjectArray arr = env->NewObjectArray(5, str_cls, nullptr);
+	for (size_t i = 0; i < 5; i++) env->SetObjectArrayElement(arr, static_cast<jsize>(i), env->NewStringUTF(fields[i].c_str()));
+	return arr;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_org_openttd_openttd_MainActivity_nativeHighlightIndustryChain(JNIEnv * /* env */, jobject /* thiz */, jint industry_id)
+{
+	VideoDriver *vd = VideoDriver::GetInstance();
+	if (vd == nullptr) {
+		RebuildIndustryHighlightOnMain(industry_id);
+		return;
+	}
+	vd->QueueOnMainThread([industry_id]() {
+		RebuildIndustryHighlightOnMain(industry_id);
+	});
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_org_openttd_openttd_MainActivity_nativeGetHighlightChainLabel(JNIEnv *env, jobject /* thiz */)
+{
+	std::string label;
+	{
+		std::lock_guard<std::mutex> lock(g_ind_hl_mutex);
+		label = g_highlight_chain_label;
+	}
+	return env->NewStringUTF(label.c_str());
+}
+
+extern "C" JNIEXPORT jobjectArray JNICALL
+Java_org_openttd_openttd_MainActivity_nativeGetIndustryChain(JNIEnv *env, jobject /* thiz */, jint id)
+{
+	std::vector<std::string> rows;
+	if (Industry::IsValidID(static_cast<IndustryID>(id))) {
+		const Industry *sel = Industry::Get(static_cast<IndustryID>(id));
+		for (const Industry *other : Industry::Iterate()) {
+			if (other->index == sel->index) continue;
+			std::string match_recv;
+			for (const auto &p : sel->produced) {
+				if (!IsValidCargoType(p.cargo)) continue;
+				if (other->IsCargoAccepted(p.cargo)) {
+					if (!match_recv.empty()) match_recv += ", ";
+					match_recv += GetString(CargoSpec::Get(p.cargo)->name);
+				}
+			}
+			if (!match_recv.empty()) {
+				rows.push_back(fmt::format("RECEIVER\t{}\t{}\t{}\t{}",
+					other->index.base(), other->GetCachedName(), match_recv, other->location.tile.base()));
+			}
+			std::string match_prov;
+			for (const auto &a : sel->accepted) {
+				if (!IsValidCargoType(a.cargo)) continue;
+				if (other->IsCargoProduced(a.cargo)) {
+					if (!match_prov.empty()) match_prov += ", ";
+					match_prov += GetString(CargoSpec::Get(a.cargo)->name);
+				}
+			}
+			if (!match_prov.empty()) {
+				rows.push_back(fmt::format("PROVIDER\t{}\t{}\t{}\t{}",
+					other->index.base(), other->GetCachedName(), match_prov, other->location.tile.base()));
+			}
+		}
+	}
+	jclass str_cls = env->FindClass("java/lang/String");
+	jobjectArray arr = env->NewObjectArray(static_cast<jsize>(rows.size()), str_cls, nullptr);
+	for (size_t i = 0; i < rows.size(); i++) env->SetObjectArrayElement(arr, static_cast<jsize>(i), env->NewStringUTF(rows[i].c_str()));
 	return arr;
 }
 
@@ -1917,7 +2225,8 @@ Java_org_openttd_openttd_MainActivity_nativeGetDepotVehicles(JNIEnv *env, jobjec
 		if (tile >= 0 && (!v->IsInDepot() || v->tile != depot_tile)) continue;
 		std::string vname = v->name.empty() ? fmt::format("#{}", v->unitnumber) : v->name;
 		std::string status = v->vehstatus.Test(VehState::Stopped) ? "Stopped" : "Running";
-		rows.push_back(fmt::format("{}\t{}\t{}", v->index.base(), vname, status));
+		rows.push_back(fmt::format("{}\t{}\t{}\t{}", v->index.base(), vname, status,
+			Engine::IsValidID(v->engine_type) ? static_cast<int>(v->engine_type.base()) : -1));
 	}
 	jclass str_cls = env->FindClass("java/lang/String");
 	jobjectArray arr = env->NewObjectArray(static_cast<jsize>(rows.size()), str_cls, nullptr);
@@ -1936,11 +2245,53 @@ Java_org_openttd_openttd_MainActivity_nativeGetBuildableEngines(JNIEnv *env, job
 		Money cost = e->GetCost();
 		uint speed = e->GetDisplayMaxSpeed();
 		bool is_wagon = (vt == VehicleType::Train && e->GetPower() == 0);
-		rows.push_back(fmt::format("{}\t{}\t{}\t{}\t{}", e->index.base(), name, static_cast<int64_t>(cost), speed, is_wagon ? "1" : "0"));
+		std::string info = GetEngineInfoString(e->index);
+		std::string clean_info;
+		clean_info.reserve(info.size());
+		for (char ch : info) {
+			if (ch == '\n') clean_info += " | ";
+			else if (ch == '\t') clean_info += ' ';
+			else if (ch != '\r') clean_info += ch;
+		}
+		rows.push_back(fmt::format("{}\t{}\t{}\t{}\t{}\t{}", e->index.base(), name, static_cast<int64_t>(cost), speed, is_wagon ? "1" : "0", clean_info));
 	}
 	jclass str_cls = env->FindClass("java/lang/String");
 	jobjectArray arr = env->NewObjectArray(static_cast<jsize>(rows.size()), str_cls, nullptr);
 	for (size_t i = 0; i < rows.size(); i++) env->SetObjectArrayElement(arr, static_cast<jsize>(i), env->NewStringUTF(rows[i].c_str()));
+	return arr;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_org_openttd_openttd_MainActivity_nativePreloadEngineSprites(JNIEnv * /* env */, jobject /* thiz */, jint type)
+{
+	VideoDriver *vd = VideoDriver::GetInstance();
+	if (vd == nullptr) return;
+	VehicleType vt = static_cast<VehicleType>(Clamp(type, 0, 3));
+	vd->QueueOnMainThread([vt]() {
+		CacheEngineSpritesForType(vt);
+	});
+}
+
+extern "C" JNIEXPORT jintArray JNICALL
+Java_org_openttd_openttd_MainActivity_nativeGetEngineSprite(JNIEnv *env, jobject /* thiz */, jint engine_id)
+{
+	if (engine_id < 0) return nullptr;
+	std::vector<jint> packed;
+	{
+		std::lock_guard<std::mutex> lock(g_sprite_cache_mutex);
+		auto it = g_sprite_cache.find(static_cast<uint16_t>(engine_id));
+		if (it != g_sprite_cache.end() && it->second.width > 0 && it->second.height > 0) {
+			packed.reserve(2 + it->second.argb.size());
+			packed.push_back(static_cast<jint>(it->second.width));
+			packed.push_back(static_cast<jint>(it->second.height));
+			packed.insert(packed.end(), it->second.argb.begin(), it->second.argb.end());
+		}
+	}
+	if (packed.empty()) return nullptr;
+	jintArray arr = env->NewIntArray(static_cast<jsize>(packed.size()));
+	if (arr != nullptr) {
+		env->SetIntArrayRegion(arr, 0, static_cast<jsize>(packed.size()), packed.data());
+	}
 	return arr;
 }
 
@@ -1996,9 +2347,10 @@ Java_org_openttd_openttd_MainActivity_nativeGetVehicleDetails(JNIEnv *env, jobje
 		int rel_pct = (v->reliability * 100) >> 16;
 		int max_spd = v->GetDisplayMaxSpeed();
 		std::string stats = fmt::format("Max {} • {}% Rel", max_spd, rel_pct);
-		rows.push_back(fmt::format("{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+		rows.push_back(fmt::format("{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
 			vname, status, static_cast<int64_t>(v->GetDisplayProfitThisYear()), v->tile.base(),
-			static_cast<int>(v->type), v->IsInDepot() ? 1 : 0, cargo_str, stats));
+			static_cast<int>(v->type), v->IsInDepot() ? 1 : 0, cargo_str, stats,
+			Engine::IsValidID(v->engine_type) ? static_cast<int>(v->engine_type.base()) : -1));
 		int idx = 0;
 		for (const Order &o : v->Orders()) {
 			std::string desc = "Order";
@@ -2324,8 +2676,8 @@ Java_org_openttd_openttd_MainActivity_nativeSetCompassTile(JNIEnv * /* env */, j
 		g_compass_head_tile = g_compass_swapped ? g_compass_b_tile : g_compass_a_tile;
 		g_compass_target_tile = g_compass_swapped ? g_compass_a_tile : g_compass_b_tile;
 		g_compass_dir = ComputeIsoCardinalDir(g_compass_head_tile, g_compass_target_tile);
-		g_compass_active = !IsTileNearOrConnectedTarget(g_compass_head_tile, g_compass_target_tile);
 	}
+	g_compass_active = (g_compass_a_tile >= 0 || g_compass_b_tile >= 0);
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -2337,8 +2689,8 @@ Java_org_openttd_openttd_MainActivity_nativeSwapCompass(JNIEnv * /* env */, jobj
 		g_compass_head_tile = g_compass_swapped ? g_compass_b_tile : g_compass_a_tile;
 		g_compass_target_tile = g_compass_swapped ? g_compass_a_tile : g_compass_b_tile;
 		g_compass_dir = ComputeIsoCardinalDir(g_compass_head_tile, g_compass_target_tile);
-		g_compass_active = !IsTileNearOrConnectedTarget(g_compass_head_tile, g_compass_target_tile);
 	}
+	g_compass_active = (g_compass_a_tile >= 0 || g_compass_b_tile >= 0);
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -2504,6 +2856,12 @@ Java_org_openttd_openttd_MainActivity_nativeGetMinimapPixels(JNIEnv *env, jobjec
 
 	uint mx = Map::SizeX();
 	uint my = Map::SizeY();
+	int active_hl = g_highlight_industry_id.load(std::memory_order_acquire);
+	std::vector<IndustryHighlightMarker> hl_markers;
+	if (active_hl >= 0) {
+		std::lock_guard<std::mutex> lock(g_ind_hl_mutex);
+		hl_markers = g_highlight_markers;
+	}
 	if (mx > 0 && my > 0) {
 		for (int py = 0; py < h; py++) {
 			uint ty = static_cast<uint>((static_cast<uint64_t>(py) * my) / h);
@@ -2517,20 +2875,28 @@ Java_org_openttd_openttd_MainActivity_nativeGetMinimapPixels(JNIEnv *env, jobjec
 				uint32_t col = 0xFF1F4E2B; // emerald grass base
 				switch (tt) {
 					case TileType::Void: col = 0xFF0A0F1A; break;
-					case TileType::Water: col = 0xFF1D4ED8; break;
+					case TileType::Water: col = (active_hl >= 0) ? 0xFF172554 : 0xFF1D4ED8; break;
 					case TileType::Station: col = 0xFF38BDF8; break;
 					case TileType::Railway: col = 0xFFF1F5F9; break;
 					case TileType::Road: col = (layer == 2) ? 0xFF94A3B8 : 0xFF475569; break;
-					case TileType::House: col = 0xFFF59E0B; break;
-					case TileType::Industry: col = 0xFFEF4444; break;
-					case TileType::Trees: col = 0xFF14532D; break;
+					case TileType::House: col = (active_hl >= 0) ? 0xFF92400E : 0xFFF59E0B; break;
+					case TileType::Industry: {
+						if (active_hl >= 0) {
+							int role = AndroidGetIndustryHighlightRole(GetIndustryIndex(t).base());
+							col = (role == 1) ? 0xFFF97316u : ((role == 2) ? 0xFF06B6D4u : 0xFF475569u);
+						} else {
+							col = 0xFFEF4444u;
+						}
+						break;
+					}
+					case TileType::Trees: col = (active_hl >= 0) ? 0xFF0B2E18 : 0xFF14532D; break;
 					case TileType::TunnelBridge: col = 0xFFCBD5E1; break;
 					default: {
 						/* Height-shaded terrain */
 						int r = Clamp(24 + static_cast<int>(th) * 6, 16, 130);
 						int g = Clamp(88 + static_cast<int>(th) * 7, 60, 175);
 						int b = Clamp(46 + static_cast<int>(th) * 4, 30, 110);
-						if (layer == 1) { // Industries emphasis: dim land
+						if (layer == 1 || active_hl >= 0) { // Industries / Chain emphasis: dim land
 							r /= 2; g /= 2; b /= 2;
 						}
 						col = 0xFF000000u | (static_cast<uint32_t>(r) << 16) | (static_cast<uint32_t>(g) << 8) | static_cast<uint32_t>(b);
@@ -2538,6 +2904,23 @@ Java_org_openttd_openttd_MainActivity_nativeGetMinimapPixels(JNIEnv *env, jobjec
 					}
 				}
 				out[static_cast<size_t>(py * w + px)] = static_cast<jint>(col);
+			}
+		}
+
+		/* Stamp high-visibility 3x3 radar blips for highlighted Provider (Orange) & Receiver (Cyan) industries */
+		for (const auto &m : hl_markers) {
+			int px_c = Clamp(static_cast<int>((static_cast<uint64_t>(m.tx) * w) / mx), 0, w - 1);
+			int py_c = Clamp(static_cast<int>((static_cast<uint64_t>(m.ty) * h) / my), 0, h - 1);
+			uint32_t ring = (m.role == 1) ? 0xFFF97316u : 0xFF06B6D4u;
+			uint32_t core = (m.id == static_cast<uint16_t>(active_hl)) ? 0xFFFFFFFFu
+				: ((m.role == 1) ? 0xFFFFEDD5u : 0xFFCFFAFEu);
+			for (int dy = -1; dy <= 1; dy++) {
+				for (int dx = -1; dx <= 1; dx++) {
+					int x = px_c + dx;
+					int y = py_c + dy;
+					if (x < 0 || x >= w || y < 0 || y >= h) continue;
+					out[static_cast<size_t>(y * w + x)] = static_cast<jint>((dx == 0 && dy == 0) ? core : ring);
+				}
 			}
 		}
 
